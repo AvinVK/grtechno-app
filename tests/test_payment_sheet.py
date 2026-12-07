@@ -10,6 +10,7 @@ from decimal import Decimal
 from openpyxl import load_workbook
 
 from app.extensions import db
+from app.timeutil import today_local
 from app.models import SalaryAdvance, Worker, WorkerAttendance, WorkerPayment
 
 
@@ -124,10 +125,15 @@ def test_payroll_due_follows_the_same_rule(app, admin_client):
         db.session.commit()
         wid = w.id
     row = next(e for e in admin_client.get("/api/payroll/overview").get_json()["employees"] if e["id"] == wid)
-    sheet_oct = _row(_sheet(admin_client), "Rashmi")
-    sheet_nov = _row(_sheet(admin_client, "2026-11"), "Rashmi")
-    # October (cut) and the month so far, each with the 500 house rent
-    assert row["earned"] == round(sheet_oct["net"] + 500 + sheet_nov["net"] + 500, 2)
+    # October (cut), every month after it and the month so far, each with the 500 house rent - up to whatever month today is, so the test
+    # does not depend on the day it runs (it was written in November and assumed November was "the month so far").
+    today = today_local()
+    months, (y, m) = [], (2026, 10)
+    while (y, m) <= (today.year, today.month):
+        months.append(f"{y}-{m:02d}")
+        y, m = (y, m + 1) if m < 12 else (y + 1, 1)
+    assert len(months) >= 2
+    assert row["earned"] == round(sum(_row(_sheet(admin_client, month), "Rashmi")["net"] + 500 for month in months), 2)
 
 
 def test_the_excel_file_is_laid_out_like_the_sheet(app, admin_client):

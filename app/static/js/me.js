@@ -466,13 +466,13 @@
     const amountInput = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off' });
     const gstInput = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: '0' });
     const totalInput = h('input', { type: 'text', disabled: true, value: money(0, info.currency) });
-    // The cost is before GST; the total shown is what comes off the balance.
+    // The cost is before GST; the total shown is what comes off the balance. For a material it is per unit, times the quantity (kohal,
+    // 2026-12-07) - with no quantity it counts once. Other expenses have no quantity, so their cost is the whole cost.
     const recalc = () => {
-      const base = Number(amountInput.value) || 0;
+      const base = LD.purchaseBase(amountInput.value, categorySel.value === 'material' ? qtyInput.value : '');
       totalInput.value = money(base + base * (Number(gstInput.value) || 0) / 100, info.currency);
     };
-    amountInput.addEventListener('input', recalc);
-    gstInput.addEventListener('input', recalc);
+    [amountInput, gstInput, qtyInput].forEach((el) => el.addEventListener('input', recalc));
     const noteInput = h('textarea', { rows: 2, maxlength: 500 });
     const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
     const cancelBtn = h('button', { class: 'btn', type: 'button' }, 'Cancel');
@@ -499,8 +499,9 @@
       materialField.hidden = !isMaterial();
       plainField.hidden = isMaterial();
       gstRow.hidden = !isMaterial();
-      costField.querySelector('label').textContent = isMaterial() ? 'Cost (before GST)' : 'Cost';
-      if (!isMaterial()) { gstInput.value = ''; recalc(); }
+      costField.querySelector('label').textContent = isMaterial() ? 'Cost per unit (before GST)' : 'Cost';
+      if (!isMaterial()) gstInput.value = '';
+      recalc();
     };
     categorySel.addEventListener('change', syncCategory);
     // Picking an existing material fills in the unit it is counted in.
@@ -528,7 +529,7 @@
           await api('/api/cash-purchases/me', {
             method: 'POST', body: {
               category: categorySel.value, entry_date: dateInput.value, material_name: isMaterial() ? materialPick.value : nameInput.value,
-              quantity: isMaterial() ? (qtyInput.value || null) : null, unit: isMaterial() ? unitInput.value : '', amount: amountInput.value, gst_percent: isMaterial() ? (gstInput.value || '0') : '0', supplier: isMaterial() ? supplierPick.value : '', note: noteInput.value,
+              quantity: isMaterial() ? (qtyInput.value || null) : null, unit: isMaterial() ? unitInput.value : '', amount: isMaterial() ? LD.purchaseAmount(amountInput.value, qtyInput.value) : amountInput.value, gst_percent: isMaterial() ? (gstInput.value || '0') : '0', supplier: isMaterial() ? supplierPick.value : '', note: noteInput.value,
             },
           });
           toast('Purchase logged');
