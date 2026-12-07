@@ -339,12 +339,14 @@
     cancelBtn.onclick = () => finish();
 
     const isMaterial = () => categorySel.value === 'material';
+    // A material's cost is per unit, times the quantity (kohal, 2026-12-07: "the quantity is not multiplied to calculate the total") - the same
+    // as a stock-in in Inventory. What is saved is still the whole cost before GST; with no quantity the cost counts once.
+    const baseCost = () => LD.purchaseBase(amountInput.value, isMaterial() ? qtyInput.value : '');
     const recalc = () => {
-      const base = Number(amountInput.value) || 0;
+      const base = baseCost();
       totalInput.value = money(base + base * (isMaterial() ? (Number(gstInput.value) || 0) : 0) / 100, cur);
     };
-    amountInput.addEventListener('input', recalc);
-    gstInput.addEventListener('input', recalc);
+    [amountInput, gstInput, qtyInput].forEach((el) => el.addEventListener('input', recalc));
     materialPick.addEventListener('change', () => { const it = materialPick.item; if (it && it.unit) unitInput.value = it.unit; });
 
     const materialField = field('material_pick', 'Material', materialPick, { wide: true });
@@ -365,7 +367,7 @@
       qtyRow.hidden = !isMaterial();
       stockHint.hidden = !isMaterial();
       gstRow.hidden = !isMaterial();
-      costField.querySelector('label').textContent = isMaterial() ? 'Cost (before GST)' : 'Cost';
+      costField.querySelector('label').textContent = isMaterial() ? 'Cost per unit (before GST)' : 'Cost';
       if (!isMaterial()) gstInput.value = '';
       recalc();
     };
@@ -394,7 +396,7 @@
             method: 'POST', body: {
               category: categorySel.value, expense_head: isMaterial() ? '' : headSel.value, payment_account: accountSel.value, entry_date: dateInput.value,
               material_name: isMaterial() ? materialPick.value : nameInput.value, quantity: isMaterial() ? (qtyInput.value || null) : null, unit: isMaterial() ? unitInput.value : '',
-              amount: amountInput.value, gst_percent: isMaterial() ? (gstInput.value || '0') : '0',
+              amount: isMaterial() ? LD.purchaseAmount(amountInput.value, qtyInput.value) : amountInput.value, gst_percent: isMaterial() ? (gstInput.value || '0') : '0',
               supplier: isMaterial() ? supplierPick.value : '', note: noteInput.value,
             },
           });

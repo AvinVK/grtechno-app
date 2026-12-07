@@ -649,6 +649,18 @@ window.LD = (() => {
 
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
+  /* A material purchase is priced per unit (kohal, 2026-12-07: "the quantity is not multiplied to calculate the total"), the same as a
+     stock-in: the cost before GST is the unit cost times the quantity - or the cost once, when no quantity is given. purchaseBase is the
+     figure for the on-screen total; purchaseAmount is what is sent, to the paisa - or what was typed, as typed, if either box doesn't hold a
+     usable number, so the server's own message for that box still shows. */
+  const purchaseBase = (cost, qty) => { const c = Number(cost) || 0; const q = Number(qty); return q > 0 ? c * q : c; };
+  const purchaseAmount = (cost, qty) => {
+    const c = Number(String(cost ?? '').trim());
+    const q = Number(String(qty ?? '').trim());
+    if (String(cost ?? '').trim() === '' || !Number.isFinite(c) || !(q > 0)) return cost;
+    return (Math.round(c * q * 100) / 100).toFixed(2);
+  };
+
   const money = (v, currency) => (v === null || v === undefined ? '' :
     currency + new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(v));
 
@@ -822,7 +834,7 @@ window.LD = (() => {
 
   return {
     PAY_APPS, payLink, openPayApp, payAppPicker,
-    $, h, clear, api, toast, confirm: confirmBox, plural, money, fmtShort, field, showFieldErrors, pincodeLookup,
+    $, h, clear, api, toast, confirm: confirmBox, plural, purchaseBase, purchaseAmount, money, fmtShort, field, showFieldErrors, pincodeLookup,
     findSimilarMaterials, similarMaterialDialog, checkSimilarMaterial, similarMaterialHint,
     pickList, selectField, searchField, searchAddField, categoryPicker, rolePicker, pickDate, dateField, pickTime, timeField, closeOnBack,
   };
