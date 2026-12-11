@@ -27,7 +27,7 @@ from werkzeug.exceptions import HTTPException, abort
 from .constants import ACCEPTED_PAYMENT_MODES, PAYMENT_MODES
 from .extensions import db
 from .holidays import HolidayBook
-from .models import Attendance, Role, User, Worker, WorkerAttendance, WorkerPayment, settings_for_client
+from .models import Attendance, Role, User, Worker, WorkerAttendance, WorkerPayment, keep_recorded_at, settings_for_client
 from .modules import can_write, check_module, has_module
 from .timeutil import today_local
 from .validation import Fields, parse_money
@@ -534,11 +534,11 @@ def edit_worker(worker_id):
     if login is not None:
         login.role_key = data["role_key"]
     if payments is not None:
-        worker.payments = [
+        worker.payments = keep_recorded_at(list(worker.payments), [
             WorkerPayment(label=p["label"], amount=p["amount"], due_date=p["due_date"], mode=p["mode"],
                           paid_date=p["paid_date"], comments=p["comments"], period_start=p["period_start"], position=i)
             for i, p in enumerate(payments, start=1)
-        ]
+        ])
     db.session.commit()
     return jsonify(worker=worker.to_dict(detail=True))
 

@@ -16,7 +16,7 @@ from .constants import (
     ACCEPTED_PAYMENT_MODES, PAUSE_REASONS, PAYMENT_ACCOUNTS, PAYMENT_MODES, PROJECT_ATTACHMENT_TYPES, PROJECT_DOCUMENT_TYPES, PROJECT_STAGES,
 )
 from .extensions import db
-from .models import Activity, Attendance, Client, CommissionPayment, Material, MaterialMovement, Project, ProjectDocument, ProjectExpense, ProjectPayment, ProjectStage, ProjectStagePhoto, Service, User, Worker, WorkerAttendance, settings_for_client, utcnow
+from .models import Activity, Attendance, Client, CommissionPayment, Material, MaterialMovement, Project, ProjectDocument, ProjectExpense, ProjectPayment, ProjectStage, ProjectStagePhoto, Service, User, Worker, WorkerAttendance, keep_recorded_at, settings_for_client, utcnow
 from .modules import check_module
 from .reference_data import PROJECT_STATUSES
 from .constants import ADHOC_STATUSES
@@ -108,7 +108,7 @@ def create_project_from_lead(lead, user):
     if lead.advance_amount is not None:
         project.payments.append(ProjectPayment(
             label="Advance", amount=lead.advance_amount, due_date=lead.advance_date, position=1,
-            mode=lead.advance_mode, paid_date=lead.advance_date, comments=lead.advance_comments,
+            mode=lead.advance_mode, paid_date=lead.advance_date, comments=lead.advance_comments, recorded_at=lead.advance_recorded_at,
         ))
     db.session.add(project)
     db.session.flush()
@@ -319,7 +319,7 @@ def create_project():
     if advance is not None:
         project.payments.append(ProjectPayment(
             label="Advance", amount=advance, due_date=f.data["advance_date"], paid_date=f.data["advance_date"],
-            position=1, mode=advance_mode, comments=f.data.get("advance_comments", ""),
+            position=1, mode=advance_mode, comments=f.data.get("advance_comments", ""), recorded_at=utcnow(),
         ))
     db.session.add(project)
     db.session.commit()
@@ -559,13 +559,13 @@ def update_project(project_id):
     elif project.status not in ("completed", "billed"):
         project.completed_at = None
     if payments is not None:
-        project.payments = [
+        project.payments = keep_recorded_at(list(project.payments), [
             ProjectPayment(
                 label=p["label"], amount=p["amount"], due_date=p["due_date"], position=i,
                 mode=p["mode"], paid_date=p["paid_date"], comments=p["comments"],
             )
             for i, p in enumerate(payments, start=1)
-        ]
+        ])
     db.session.commit()
     return jsonify(_detail(project))
 

@@ -13,7 +13,10 @@ cash they were handed - the money already left as one of the rows above (the sam
 list existed has no account; it is still here, shown as "(no account)".
 
 It can be narrowed to money received or money spent, and to one account. The Reports page shows it day by day, and downloads the same figures as
-an Excel workbook (Summary, All entries, Received, Spent) or a PDF (app/reports.py, app/static/js/reports.js)."""
+an Excel workbook (Summary, All entries, Received, Spent) or a PDF (app/reports.py, app/static/js/reports.js).
+
+Each entry shows the time it was entered, hh:mm:ss, and a day's entries are in that order, like a bank statement (kohal, 2026-12-11) - see
+app/accounts.py for where the time comes from. One typed in on a later day says that day too ("10 Dec, 14:32:05")."""
 
 from datetime import date
 from decimal import Decimal
@@ -80,8 +83,18 @@ def entries(start, end, kind="all", account="") -> list:
         if account == NO_ACCOUNT and listed or account not in ("", NO_ACCOUNT) and r["account"] != account:
             continue
         rows.append({**r, "account": r["account"] if listed else "", "received": r["kind"] == "credit"})
-    rows.sort(key=lambda r: (r["date"], r["kind"] != "credit", r["reason"], r["party"] or ""))
+    rows.sort(key=lambda r: (r["date"], r["at"] or "~", r["kind"] != "credit", r["reason"], r["party"] or ""))
     return rows
+
+
+def time_text(r) -> str:
+    """The time an entry was entered, for the Excel and PDF: "14:32:05", or "10 Dec, 14:32:05" when that was a later day than its date; "" when
+    no time was kept."""
+    if not r.get("time"):
+        return ""
+    if r.get("entered"):
+        return f"{date.fromisoformat(r['entered']).strftime('%d %b')}, {r['time']}"
+    return r["time"]
 
 
 def _sum(rows, received):
@@ -178,19 +191,19 @@ def sheets(args) -> list:
         return {"name": name, "freeze": 1, "bold_rows": {0, len(data) - 1} if total else {0}, "filter": True, "rows": data}
 
     def line(r):
-        return [r["date"], "Received" if r["received"] else "Spent", r["reason"], r["party"] or "", r["detail"] or "", r["account"] or NO_ACCOUNT_LABEL,
+        return [r["date"], time_text(r), "Received" if r["received"] else "Spent", r["reason"], r["party"] or "", r["detail"] or "", r["account"] or NO_ACCOUNT_LABEL,
                 r["requested_by"] or "", r["approved_by"] or ""]
 
-    everything = sheet("All entries", ["Date", "Received / spent", "Reason", "Party", "Detail", "Account", "Requested by", "Approved by", f"Received ({cur})", f"Spent ({cur})"],
+    everything = sheet("All entries", ["Date", "Time", "Received / spent", "Reason", "Party", "Detail", "Account", "Requested by", "Approved by", f"Received ({cur})", f"Spent ({cur})"],
                        [line(r) + ([r["amount"], None] if r["received"] else [None, r["amount"]]) for r in rows],
-                       ["Total", None, None, None, None, None, None, None, t["received"], t["spent"]] if rows else None)
+                       ["Total", None, None, None, None, None, None, None, None, t["received"], t["spent"]] if rows else None)
 
     def only(name, received):
         mine = [r for r in rows if r["received"] is received]
         who = "From" if received else "Paid to"
-        return sheet(name, ["Date", "Reason", who, "Detail", "Account", "Requested by", "Approved by", f"Amount ({cur})"],
-                     [[r["date"], r["reason"], r["party"] or "", r["detail"] or "", r["account"] or NO_ACCOUNT_LABEL, r["requested_by"] or "", r["approved_by"] or "", r["amount"]] for r in mine],
-                     ["Total", None, None, None, None, None, None, t["received"] if received else t["spent"]] if mine else None)
+        return sheet(name, ["Date", "Time", "Reason", who, "Detail", "Account", "Requested by", "Approved by", f"Amount ({cur})"],
+                     [[r["date"], time_text(r), r["reason"], r["party"] or "", r["detail"] or "", r["account"] or NO_ACCOUNT_LABEL, r["requested_by"] or "", r["approved_by"] or "", r["amount"]] for r in mine],
+                     ["Total", None, None, None, None, None, None, None, t["received"] if received else t["spent"]] if mine else None)
 
     out = [{"name": "Summary", "rows": summary, "bold_rows": bold}, everything]
     if kind != "out":
@@ -216,7 +229,8 @@ _RED, _GREEN, _GREY, _INK = (0.85, 0.22, 0.12), (0.08, 0.35, 0.27), (0.4, 0.4, 0
 _PAGE = (842, 595)              # A4, landscape: eight columns of figures and names do not fit across a portrait page
 _LEFT, _RIGHT, _TOP, _BOTTOM = 30, 842 - 30, 595 - 36, 40
 # (heading, width, right-aligned) - the widths add up to the page's text width
-_COLUMNS = [("Date", 62, False), ("Reason", 105, False), ("Party", 140, False), ("Detail", 215, False), ("Account", 90, False), ("Received", 85, True), ("Spent", 85, True)]
+_COLUMNS = [("Date", 62, False), ("Time", 72, False), ("Reason", 100, False), ("Party", 125, False), ("Detail", 163, False), ("Account", 90, False),
+            ("Received", 85, True), ("Spent", 85, True)]
 
 
 def _rs(value) -> str:
@@ -308,14 +322,14 @@ def pdf(args) -> bytes:
         if y < _BOTTOM + 12:
             page, y = new_page()
             y = table_head(page, y)
-        cells = [date.fromisoformat(r["date"]).strftime("%d %b %Y"), r["reason"], r["party"] or "", r["detail"] or "", r["account"] or NO_ACCOUNT_LABEL]
+        cells = [date.fromisoformat(r["date"]).strftime("%d %b %Y"), time_text(r), r["reason"], r["party"] or "", r["detail"] or "", r["account"] or NO_ACCOUNT_LABEL]
         x = _LEFT
         for (title, width, right), text in zip(_COLUMNS, cells):
             page.text(x + 4, y, _clip(text, width - 8, 8.5, False), size=8.5)
             x += width
         amount = _indian(r["amount"])
         if r["received"]:
-            page.text_right(_RIGHT - _COLUMNS[6][1] - 4, y, amount, size=8.5, color=_GREEN)
+            page.text_right(_RIGHT - _COLUMNS[-1][1] - 4, y, amount, size=8.5, color=_GREEN)
         else:
             page.text_right(_RIGHT - 4, y, amount, size=8.5, color=_RED)
         page.line(_LEFT, y - 4, _RIGHT, y - 4, width=0.3)
@@ -325,7 +339,7 @@ def pdf(args) -> bytes:
         page.rect(_LEFT, y - 5, _RIGHT - _LEFT, 17, fill=(0.93, 0.91, 0.87))
         page.text(_LEFT + 4, y, "Total", size=9, bold=True)
         if kind != "out":
-            page.text_right(_RIGHT - _COLUMNS[6][1] - 4, y, _indian(t["received"]), size=9, bold=True, color=_GREEN)
+            page.text_right(_RIGHT - _COLUMNS[-1][1] - 4, y, _indian(t["received"]), size=9, bold=True, color=_GREEN)
         if kind != "in":
             page.text_right(_RIGHT - 4, y, _indian(t["spent"]), size=9, bold=True, color=_RED)
 
