@@ -698,6 +698,31 @@ window.LD = (() => {
       h('p', { class: 'err', id: `err-${name}`, role: 'alert' }));
   }
 
+  // What an account holds, under every account picker (kohal, 2026-12-11: "whenever an account is chosen for any payment throughout the app, it
+  // should show the current balance of the chosen account"). The admin's alone: /api/accounts/balances is admin-only, so for anyone else the
+  // note simply never appears (and is not asked for again on this page). The server is what refuses a payment that would overdraw an account.
+  let balancesRefused = false;
+  function withBalance(fieldEl, select) {
+    const note = h('p', { class: 'hint acct-balance-note' });
+    note.hidden = true;
+    fieldEl.insertBefore(note, fieldEl.querySelector('.err'));
+    if (balancesRefused) return fieldEl;
+    let data = null;
+    const show = () => {
+      const value = data ? data.balances[select.value] : undefined;
+      note.hidden = value === undefined;
+      if (value === undefined) return;
+      note.textContent = `Balance ${money(value, data.currency)}`;
+      note.classList.toggle('acct-balance-empty', value <= 0);
+    };
+    fetch('/api/accounts/balances', { credentials: 'same-origin' })
+      .then((res) => { if (!res.ok) { balancesRefused = true; return null; } return res.json(); })
+      .then((d) => { data = d && d.balances ? d : null; show(); })
+      .catch(() => {});
+    select.addEventListener('change', show);
+    return fieldEl;
+  }
+
   function showFieldErrors(form, fields) {
     form.querySelectorAll('.err').forEach((p) => { p.textContent = ''; });
     form.querySelectorAll('[aria-invalid]').forEach((i) => i.removeAttribute('aria-invalid'));
@@ -843,7 +868,7 @@ window.LD = (() => {
 
   return {
     PAY_APPS, payLink, openPayApp, payAppPicker,
-    $, h, clear, api, toast, confirm: confirmBox, plural, purchaseBase, purchaseAmount, entryTime, money, fmtShort, field, showFieldErrors, pincodeLookup,
+    $, h, clear, api, toast, confirm: confirmBox, plural, purchaseBase, purchaseAmount, entryTime, withBalance, money, fmtShort, field, showFieldErrors, pincodeLookup,
     findSimilarMaterials, similarMaterialDialog, checkSimilarMaterial, similarMaterialHint,
     pickList, selectField, searchField, searchAddField, categoryPicker, rolePicker, pickDate, dateField, pickTime, timeField, closeOnBack,
   };

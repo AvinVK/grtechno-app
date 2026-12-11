@@ -25,13 +25,13 @@ advances did not, until 2026-12-11; for those from before, the time is worked ou
 from datetime import datetime
 from decimal import Decimal
 
-from flask import Blueprint, abort, g, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, g, jsonify, render_template, request
 from sqlalchemy import true
 
 from .constants import PAYMENT_ACCOUNTS
 from .extensions import db
 from .models import (
-    AccountOpening, AccountTransfer, Activity, AdminPurchase, CommissionPayment, CashTopup, PetrolPayout, SalaryAdvance, SupplierPayment, FoodingEntry, Lead, MaterialMovement, PetrolEntry, Project, ProjectPayment, User, WorkerPayment, settings_for_client,
+    AccountOpening, AccountTransfer, Activity, AdminPurchase, CashPurchase, CommissionPayment, CashTopup, PetrolPayout, SalaryAdvance, SupplierPayment, FoodingEntry, Lead, MaterialMovement, PetrolEntry, Project, ProjectPayment, User, WorkerPayment, settings_for_client,
 )
 from .timeutil import to_local, today_local
 from .validation import Fields, api_errors, parse_money
@@ -166,8 +166,13 @@ def _all_rows(account):
     for o in PetrolPayout.query.filter(PetrolPayout.status == "paid", on(PetrolPayout.payment_account)).all():
         rows.append(_row("debit", o.decided_at, o.amount_paid or Decimal("0"), "Petrol", o.user.name if o.user else "", "Petrol payment",
                          requested_by=o.user.name if o.user else None, approved_by=_name(o.decided_by_code), account=o.payment_account, at=o.decided_at))
+    # A stock-in made by an admin purchase or an employee's cash purchase is not money of its own: the admin purchase is counted below, and the
+    # employee paid from cash already counted as given to them. Without this the Transactions report (every account) showed each admin material
+    # purchase twice - once more as "Inventory purchase" with no account (found 2026-12-11).
+    from_purchases = ({i for (i,) in db.session.query(AdminPurchase.movement_id).filter(AdminPurchase.movement_id.isnot(None))}
+                      | {i for (i,) in db.session.query(CashPurchase.movement_id).filter(CashPurchase.movement_id.isnot(None))})
     for m in MaterialMovement.query.filter(MaterialMovement.kind == "in", MaterialMovement.status == "approved", MaterialMovement.payment_mode == "cash",
-                                           on(MaterialMovement.payment_account)).all():
+                                           on(MaterialMovement.payment_account), MaterialMovement.id.notin_(from_purchases)).all():
         rows.append(_row("debit", m.entry_date, m.total_cost or m.amount, "Inventory purchase",
                          m.supplier.name if m.supplier else "", m.material.name,
                          requested_by=m.created_by.name if m.created_by else None, approved_by=_name(m.approved_by_code), account=m.payment_account,
@@ -215,6 +220,56 @@ def _totals(rows, opening=None):
 def _balance(account):
     opening = opening_for(account)
     return _totals(ledger(account, opening), opening)["balance"]
+
+
+def _indian_money(value) -> str:
+    """Rs 828898.5 -> "8,28,898.50" (Indian grouping, paise only when there are any)."""
+    value = Decimal(str(value)).quantize(Decimal("0.01"))
+    sign, value = ("-", -value) if value < 0 else ("", value)
+    whole, paise = divmod(value, 1)
+    digits = str(int(whole))
+    head, tail = digits[:-3], digits[-3:]
+    while len(head) > 2:
+        tail = f"{head[-2:]},{tail}"
+        head = head[:-2]
+    grouped = f"{head},{tail}" if head else tail
+    return f"{sign}{grouped}{f'.{int(paise * 100):02d}' if paise else ''}"
+
+
+def spend_error(account, amount, when=None, freed=0, counted=False):
+    """Why `amount` cannot be paid out of `account`, or None when it can (kohal, 2026-12-11: "the payment amount should always be [no more than] the
+    current amount. bank can never go in negative balance"). Every place money leaves an account asks this before saving.
+
+    `freed` is what the entry being changed already took out of that same account - an edit gives it back before taking the new amount; `counted`
+    says the entry itself is already saved (flushed) and so already in the balance - it is added back to see what the account held without it. `when` is
+    the payment's date: one dated before the account's opening date is not part of its balance, so it is not held to it. Only the admin is told how
+    much the account holds (kohal: balances are the admin's alone); anyone else is only told there is not enough. Older modes that are not one of
+    the accounts ("Cash", "UPI" ...) have no balance and are never refused."""
+    if account not in PAYMENT_ACCOUNTS or amount is None or not current_app.config.get("ACCOUNT_BALANCE_LIMIT", True):
+        return None
+    amount = Decimal(str(amount))
+    if amount <= 0:
+        return None
+    opening = opening_for(account)
+    if isinstance(when, datetime):
+        when = to_local(when).date()
+    if when is not None and opening is not None and when < opening.as_of:
+        return None
+    have = Decimal(str(_totals(ledger(account, opening), opening)["balance"])) + Decimal(str(freed or 0)) + (amount if counted else 0)
+    if amount <= have:
+        return None
+    if not g.user.is_admin:
+        return f"Not enough in {account} for this payment"
+    cur = settings_for_client()["currency"]
+    return f"{account} has only {cur}{_indian_money(have)}" if have > 0 else f"There is no money in {account}"
+
+
+@bp.get("/api/accounts/balances")
+def balances():
+    """What each account holds now - shown under every account picker, to the admin only (this blueprint is admin-only)."""
+    openings = {o.account: o for o in AccountOpening.query.all()}
+    return jsonify(balances={a: _totals(ledger(a, openings.get(a)), openings.get(a))["balance"] for a in PAYMENT_ACCOUNTS},
+                   currency=settings_for_client()["currency"])
 
 
 @bp.get("/accounts")

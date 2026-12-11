@@ -256,7 +256,7 @@
         [{ value: '', label: 'Account' }, ...[...modes, ...(current.mode && !modes.includes(current.mode) ? [current.mode] : [])].map((m) => ({ value: m, label: m }))],
         current.mode || '', { title: 'Account', placeholder: 'Account' });
       const paidDateInput = dateField(current.paid_date || '', { placeholder: 'Date of payment' });
-      const modeField = field('mode', 'Account', modeSel);
+      const modeField = window.LD.withBalance(field('mode', 'Account', modeSel), modeSel);
       const dateFieldEl = field('paid_date', 'Date of payment', paidDateInput);
       const paidToggleInput = h('input', { type: 'checkbox', checked: !!current.paid_date });
       const paidToggle = h('label', { class: 'switch' },
@@ -492,7 +492,7 @@
       field(fortnight ? 'periods' : 'months', fortnight ? 'Take it back over' : 'Take it back over', parts),
       field(fortnight ? 'first_period' : 'first_month', 'First deduction from', first),
       preview,
-      field('payment_account', 'Paid from', account),
+      window.LD.withBalance(field('payment_account', 'Paid from', account), account),
       field('note', 'Note', note),
       errEl,
       h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));

@@ -251,7 +251,7 @@
         h('h3', {}, 'Add to balance'),
         h('p', { class: 'hint' }, 'The admin or accountant who didn\u2019t ask for it has to approve it before it is added.'),
         field('amount', 'Amount', amountInput),
-        field('payment_mode', 'Account', modeSel),
+        window.LD.withBalance(field('payment_mode', 'Account', modeSel), modeSel),
         errEl,
         h('div', { class: 'confirm-actions' }, pauseBtn, allotBtn))));
     window.scrollTo(0, 0);
@@ -314,7 +314,7 @@
       overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true' },
         h('h2', {}, 'Approve fooding'),
         h('p', { class: 'hint' }, `${r.worker_name} · ${money(r.amount, cur)}`),
-        field('payment_mode', 'Paid from account', modeSel),
+        window.LD.withBalance(field('payment_mode', 'Paid from account', modeSel), modeSel),
         ...picker.nodes,
         errEl,
         h('div', { class: 'confirm-actions' }, cancelBtn, okBtn)));

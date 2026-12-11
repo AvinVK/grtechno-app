@@ -164,7 +164,7 @@
     };
     // Someone on the fooding wallet (a daily-wage worker) is paid out of that wallet, not an admin account
     // (kohal, 2026-11-02) - so for them the account box gives way to a line saying what is left there.
-    const accountField = field('payment_mode', 'Account', modeSel);
+    const accountField = window.LD.withBalance(field('payment_mode', 'Account', modeSel), modeSel);
     const walletNote = h('p', { class: 'hint' });
     const syncSource = () => {
       const w = data.workers.find((x) => String(x.id) === String(workerSel.value));
@@ -420,7 +420,7 @@
       qtyRow,
       h('div', { class: 'field-row' }, costField, field('entry_date', 'Date', dateInput)),
       gstRow,
-      field('payment_account', 'Paid from', accountSel, { wide: true }),
+      window.LD.withBalance(field('payment_account', 'Paid from', accountSel, { wide: true }), accountSel),
       supplierPickField,
       field('note', 'Note', noteInput, { wide: true }),
       stockHint,

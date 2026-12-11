@@ -2018,6 +2018,10 @@ button.chooser-row { border: 1px solid var(--line); font: inherit; cursor: point
 .acct-row { text-decoration: none; color: inherit; }
 .acct-credit { color: #1b7a3d; }
 .acct-debit { color: #a3281c; }
+.acct-title { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; }
+.acct-balance { color: var(--accent); font-weight: 700; }
+.acct-balance-note { margin: 4px 0 0; font-size: 13px; }
+.acct-balance-note.acct-balance-empty { color: var(--signal); font-weight: 600; }
 .sheet-lead { margin: 0; }
 .comm-part { display: block; }
 .comm-part .link-btn { font-size: 13px; padding: 0 4px; }

@@ -20,6 +20,7 @@ from werkzeug.exceptions import abort
 from .auth import can_approve_stock_in, visible_projects
 from .extensions import db
 from .modules import check_module
+from .accounts import spend_error
 from .constants import PAYMENT_ACCOUNTS
 from .models import (
     Material, MaterialMovement, MaterialUnit, Project, Supplier, SupplierPayment, Worker, settings_for_client, utcnow,
@@ -366,6 +367,11 @@ def add_material():
         db.session.flush()         # stock_qty/avg_rate need their column defaults applied before recompute
         movement = _apply_stock_in(material, sf.data)
         db.session.flush()
+        try:
+            _check_cash_spend(movement)
+        except _Overdrawn as exc:
+            db.session.rollback()
+            return jsonify(error=str(exc), fields={"amount": str(exc)}), 422
         if movement.status == "approved":
             _recompute_material(material)
     db.session.commit()
@@ -607,6 +613,8 @@ def pay_supplier(supplier_id):
     upi = f.data.get("upi_id") or ""
     if upi and not UPI_ID.match(upi):
         errors["upi_id"] = "Enter a UPI ID like name@bank"
+    if not errors and (short := spend_error(f.data["payment_account"], amount, f.data.get("entry_date"))):
+        errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     supplier.phone = f.data.get("phone", "")
@@ -642,6 +650,11 @@ def stock_in(material_id):
         return jsonify(error="Check the highlighted fields", fields=f.errors), 422
     movement = _apply_stock_in(material, f.data)
     db.session.flush()
+    try:
+        _check_cash_spend(movement)
+    except _Overdrawn as exc:
+        db.session.rollback()
+        return jsonify(error=str(exc), fields={"amount": str(exc)}), 422
     if movement.status == "approved":
         try:
             _recompute_material(material)
@@ -726,6 +739,11 @@ def update_movement(material_id, movement_id):
         movement.note = f.data.get("note", "")
         movement.given_by_worker_id = f.data.get("given_by_worker_id")
     try:
+        _check_cash_spend(movement)
+    except _Overdrawn as exc:
+        db.session.rollback()
+        return jsonify(error=str(exc), fields={"amount": str(exc)}), 422
+    try:
         _recompute_material(material)
     except _NegativeStock as exc:
         msg = _negative_stock_message(material, exc.movement)
@@ -735,6 +753,21 @@ def update_movement(material_id, movement_id):
     return jsonify(material=material.to_dict(), movement=movement.to_dict())
 
 
+class _Overdrawn(Exception):
+    """A stock-in bought for cash would take its account below zero (see accounts.spend_error)."""
+
+
+def _check_cash_spend(movement):
+    """Raise _Overdrawn when an approved cash stock-in pays more than its account holds (kohal, 2026-12-11: "bank can never go in negative
+    balance"). Called once the movement is saved and flushed, so it is already part of the balance - spend_error adds it back."""
+    if movement.kind != "in" or movement.status != "approved" or movement.payment_mode != "cash":
+        return
+    db.session.flush()
+    short = spend_error(movement.payment_account, movement.total_cost or movement.amount, movement.entry_date, counted=True)
+    if short:
+        raise _Overdrawn(short)
+
+
 def approve_movement(movement, approver):
     """Approve a pending movement (see MaterialMovement.status) - the caller has already checked the
     approver is allowed to (can_approve_stock_in for a stock-in; for an issue, anyone with Inventory access
@@ -742,6 +775,7 @@ def approve_movement(movement, approver):
     movement.status = "approved"
     movement.approved_by_code = approver.code
     movement.approved_at = utcnow()
+    _check_cash_spend(movement)
     _recompute_material(movement.material)
 
 
@@ -771,6 +805,9 @@ def approve_stock_in(material_id, movement_id):
         abort(403, "Only an accountant or office assistant can approve a stock-in.")
     try:
         approve_movement(movement, g.user)
+    except _Overdrawn as exc:
+        db.session.rollback()
+        return jsonify(error=str(exc)), 422
     except _NegativeStock as exc:
         msg = _negative_stock_message(material, exc.movement)
         db.session.rollback()

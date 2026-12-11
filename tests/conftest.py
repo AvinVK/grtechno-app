@@ -19,6 +19,8 @@ class TestConfig(Config):
     # the test suite must behave the same on every machine, not however that developer's own .env happens
     # to be set. Tests that want it off set app.config directly instead (see test_attendance.py).
     REQUIRE_ATTENDANCE_LOCATION = True
+    # Most tests pay out of accounts they never funded - the "can't go below zero" rule has its own tests (test_account_limits.py), which switch it on.
+    ACCOUNT_BALANCE_LIMIT = False
 
 
 @pytest.fixture
