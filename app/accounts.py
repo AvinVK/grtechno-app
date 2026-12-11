@@ -94,7 +94,11 @@ def _all_rows(account):
     for p in ProjectPayment.query.filter(on(ProjectPayment.mode), ProjectPayment.paid_date.isnot(None)).all():
         rows.append(_row("credit", p.paid_date, p.amount, "Project payment", p.project.client.name,
                          f"{p.project.code} · {p.label}", account=p.mode))
-    for lead in Lead.query.filter(on(Lead.advance_mode), Lead.advance_amount.isnot(None), Lead.advance_date.isnot(None)).all():
+    # A won lead's advance is carried over as its project's first payment ("Advance", see projects.create_project_from_lead) and counted
+    # there, so the lead's own copy only counts while the lead has no project - otherwise the same money came in twice
+    # (kohal, 2026-12-11).
+    for lead in Lead.query.filter(on(Lead.advance_mode), Lead.advance_amount.isnot(None), Lead.advance_date.isnot(None),
+                                  ~Lead.project.has()).all():
         rows.append(_row("credit", lead.advance_date, lead.advance_amount, "Lead advance",
                          lead.company or lead.contact_name, lead.contact_name if lead.company else "", account=lead.advance_mode))
 
