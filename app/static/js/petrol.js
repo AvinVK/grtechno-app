@@ -220,7 +220,7 @@
     overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true' },
       h('h2', {}, `${r.user_name} · ${money(r.amount, cur)}`),
       h('p', { class: 'hint' }, `${fmtDate(r.work_date)} · ${r.km} km`),
-      field('payment_mode', 'Account', modeSel),
+      window.LD.withBalance(field('payment_mode', 'Account', modeSel), modeSel),
       ...picker.nodes,
       errEl,
       h('div', { class: 'confirm-actions' }, cancelBtn, payBtn)));
@@ -261,7 +261,7 @@
       }
     } },
     field('amount', 'Amount paid', amountInput, { hint: `Asked for ${money(r.amount, cur)} · ${r.balance < 0 ? `already ${money(-r.balance, cur)} ahead` : `balance owed ${money(r.balance, cur)}`}. Pay less and the rest stays owed.` }),
-    field('payment_mode', 'Account', modeSel),
+    window.LD.withBalance(field('payment_mode', 'Account', modeSel), modeSel),
     ...picker.nodes,
     errEl,
     h('div', { class: 'confirm-actions' }, cancelBtn, payBtn));

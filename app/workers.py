@@ -24,10 +24,11 @@ from flask import Blueprint, g, jsonify, redirect, render_template, request
 from sqlalchemy import func
 from werkzeug.exceptions import HTTPException, abort
 
+from .accounts import spend_error
 from .constants import ACCEPTED_PAYMENT_MODES, PAYMENT_MODES
 from .extensions import db
 from .holidays import HolidayBook
-from .models import Attendance, Role, User, Worker, WorkerAttendance, WorkerPayment, keep_recorded_at, settings_for_client
+from .models import Attendance, Role, User, Worker, WorkerAttendance, WorkerPayment, keep_recorded_at, schedule_changes, settings_for_client
 from .modules import can_write, check_module, has_module
 from .timeutil import today_local
 from .validation import Fields, parse_money
@@ -524,6 +525,12 @@ def edit_worker(worker_id):
         payments = _payments(payload["payments"], errors)
     login = _role_change_for_login(worker, data, errors)
     opening = _fooding_opening(worker, payload, data.get("fooding_opt_in", worker.fooding_opt_in), errors)
+    if payments is not None and not errors:
+        # Salary / wages paid out can't take an account below zero (kohal, 2026-12-11) - only what this save newly pays counts.
+        for account, (added, removed, latest) in schedule_changes(list(worker.payments), payments).items():
+            if added > 0 and (short := spend_error(account, added, latest, freed=removed)):
+                errors["payments"] = short
+                break
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     for field, value in data.items():

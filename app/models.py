@@ -597,6 +597,29 @@ def keep_recorded_at(old_rows, new_rows):
     return new_rows
 
 
+def schedule_changes(old_rows, new_rows):
+    """{account: (added, removed, latest date added)} - what saving a payment schedule as `new_rows` (dicts or rows, with amount / mode /
+    paid_date) newly pays out of each account, and gives back to it, compared with `old_rows`. A paid step that is still there unchanged is
+    neither (the same matching as keep_recorded_at). Used to hold a salary / wages log to what each account holds."""
+    get = lambda r, k: r[k] if isinstance(r, dict) else getattr(r, k)      # noqa: E731
+    pool = [(o.amount, o.mode, o.paid_date) for o in old_rows if o.paid_date]
+    changes = {}
+    for row in new_rows:
+        if not get(row, "paid_date"):
+            continue
+        key = (get(row, "amount"), get(row, "mode"), get(row, "paid_date"))
+        match = next((i for i, old in enumerate(pool) if old == key), None)
+        if match is not None:
+            pool.pop(match)
+            continue
+        added, removed, latest = changes.get(key[1], (Decimal("0"), Decimal("0"), None))
+        changes[key[1]] = (added + Decimal(str(key[0] or 0)), removed, max(filter(None, (latest, key[2]))))
+    for amount, mode, _paid in pool:
+        added, removed, latest = changes.get(mode, (Decimal("0"), Decimal("0"), None))
+        changes[mode] = (added, removed + Decimal(str(amount or 0)), latest)
+    return changes
+
+
 class ProjectPayment(db.Model):
     """One step of a project's payment schedule (advance, on delivery, on completion, ...)."""
 

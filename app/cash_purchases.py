@@ -25,6 +25,7 @@ from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, abort, g, jsonify, render_template, request
 
+from .accounts import spend_error
 from .constants import EXPENSE_HEADS, PAYMENT_ACCOUNTS
 from .auth import PROJECT_MANAGER_ROLE_KEYS, can_manage_cash_purchases
 from .extensions import db
@@ -451,6 +452,8 @@ def give(worker_id):
             errors.setdefault("request_id", "That request belongs to a different employee")
         elif cash_request.status != "pending":
             errors.setdefault("request_id", "That request has already been dealt with")
+    if not errors and (short := spend_error(mode, amount)):
+        errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     account = account_for(worker, create=True)
@@ -648,6 +651,8 @@ def add_admin_purchase():
     account = payload.get("payment_account")
     if account not in PAYMENT_ACCOUNTS:
         errors["payment_account"] = "Choose the account it was paid from"
+    if not errors and (short := spend_error(account, f.data["amount"], f.data.get("entry_date"))):
+        errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     purchase = AdminPurchase(

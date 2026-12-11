@@ -28,6 +28,7 @@ from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, abort, g, jsonify, render_template, request
 
+from .accounts import spend_error
 from .constants import PAYMENT_ACCOUNTS
 from .auth import can_manage_fooding
 from .extensions import db
@@ -360,6 +361,8 @@ def _decide_request(entry_id, status):
         mode = payload.get("payment_mode") if isinstance(payload, dict) and payload.get("payment_mode") else entry.payment_mode
         if mode not in PAYMENT_MODES:
             return jsonify(error="Choose the account the money is paid from", fields={"payment_mode": "Choose the account the money is paid from"}), 422
+        if short := spend_error(mode, entry.amount):
+            return jsonify(error=short, fields={"payment_mode": short}), 422
         entry.payment_mode = mode
         account = account_for(entry.account.worker, create=True)
         account.allotted_total += entry.amount

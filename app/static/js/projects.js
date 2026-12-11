@@ -310,7 +310,7 @@
         h('div', { class: 'form-grid' },
           field('advance_amount', 'Advance amount', advanceInput),
           field('advance_date', 'Date of payment', advanceDate),
-          field('advance_mode', 'Account', advanceMode),
+          window.LD.withBalance(field('advance_mode', 'Account', advanceMode), advanceMode),
           field('advance_comments', 'Comments', advanceComments, { wide: true }))),
       h('div', { class: 'form-actions' }, saveBtn));
 
@@ -699,7 +699,7 @@
       payErr,
       h('div', { class: 'form-grid' },
         field('amount', `Amount received (${cur})`, amountIn),
-        field('mode', 'Account', accountSel),
+        window.LD.withBalance(field('mode', 'Account', accountSel), accountSel),
         field('paid_date', 'Date', dateIn)),
       h('div', { class: 'form-actions' }, h('button', { class: 'btn small primary', type: 'submit' }, 'Add payment')));
     const removePayment = async (id) => {
@@ -1010,7 +1010,7 @@
         [{ value: '', label: 'Account' }, ...[...data.payment_modes, ...(current.mode && !data.payment_modes.includes(current.mode) ? [current.mode] : [])].map((m) => ({ value: m, label: m }))],
         current.mode || '', { title: 'Account', placeholder: 'Account' });
       const paidDateInput = dateField(current.paid_date || '', { placeholder: 'Date of payment' });
-      const modeField = field('mode', 'Account', modeSel);
+      const modeField = window.LD.withBalance(field('mode', 'Account', modeSel), modeSel);
       const dateFieldEl = field('paid_date', 'Date of payment', paidDateInput);
       const paidToggleInput = h('input', { type: 'checkbox', checked: !!current.paid_date });
       const paidToggle = h('label', { class: 'switch' },
@@ -1267,7 +1267,7 @@
       field('amount', 'Amount', amountInput),
       field('person_name', 'Paid to', paidTo),
       field('entry_date', 'Date', dateInput),
-      field('payment_account', 'Paid from', accountSel, { hint: 'Pick an account and it comes off that account in Accounts. Leave it if you only want it on this tally.' }),
+      window.LD.withBalance(field('payment_account', 'Paid from', accountSel, { hint: 'Pick an account and it comes off that account in Accounts. Leave it if you only want it on this tally.' }), accountSel),
       errEl,
       h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));
     const finish = closeOnBack(() => overlay.remove());
@@ -1359,7 +1359,7 @@
       expense && expense.paid ? h('p', { class: 'hint' }, `${money(expense.paid, cur)} of it has been paid already.`) : null,
       field('entry_date', 'Date', dateInput),
       isNew ? field('paid_now', 'Paid now', paidNowInput, { hint: 'If part of it is paid today, say how much and from which account - it comes off that account in Accounts.' }) : null,
-      isNew ? field('payment_account', 'Paid from', accountSel) : null,
+      isNew ? window.LD.withBalance(field('payment_account', 'Paid from', accountSel), accountSel) : null,
       field('note', 'Note', noteInput),
       errEl,
       h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn)));
@@ -1398,7 +1398,7 @@
       h('h2', {}, `Pay ${expense.worker_name || 'commission'}`),
       h('p', { class: 'hint sheet-lead' }, `${money(expense.remaining, cur)} still owed of ${money(expense.amount, cur)}.`),
       field('amount', 'Amount paid', amountInput),
-      field('payment_account', 'Paid from', accountSel),
+      window.LD.withBalance(field('payment_account', 'Paid from', accountSel), accountSel),
       field('paid_date', 'Date', dateInput),
       field('note', 'Note', noteInput),
       errEl,

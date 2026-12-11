@@ -17,6 +17,7 @@ from .constants import (
 )
 from .extensions import db
 from .models import Activity, Attendance, Client, CommissionPayment, Material, MaterialMovement, Project, ProjectDocument, ProjectExpense, ProjectPayment, ProjectStage, ProjectStagePhoto, Service, User, Worker, WorkerAttendance, keep_recorded_at, settings_for_client, utcnow
+from .accounts import spend_error
 from .modules import check_module
 from .reference_data import PROJECT_STATUSES
 from .constants import ADHOC_STATUSES
@@ -1120,6 +1121,8 @@ def add_expense(project_id):
             errors["entry_date"] = "It can't be paid on a day that hasn't happened yet"
     elif account not in (None, ""):
         errors["paid_now"] = "Enter how much is paid now, or clear the account"
+    if not errors and paid_now is not None and (short := spend_error(account, paid_now, data.get("entry_date"))):
+        errors["paid_now"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     percent, basis = _share(project, amount)
@@ -1201,6 +1204,8 @@ def add_commission_payment(project_id, expense_id):
     paid_date = f.data.get("paid_date") or today_local()
     if paid_date > today_local():
         errors["paid_date"] = "That day hasn't happened yet"
+    if not errors and (short := spend_error(payload["payment_account"], amount, paid_date)):
+        errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     db.session.add(CommissionPayment(expense=expense, amount=amount, paid_date=paid_date, payment_account=payload["payment_account"],
@@ -1275,6 +1280,8 @@ def add_tally_expense(project_id):
     if not project.managed_by_others:
         abort(409, "Switch on \"Run by another team\" in the project's More details first.")
     amount, account, data, errors = _tally_fields(_json_object())
+    if not errors and account and (short := spend_error(account, amount, data["entry_date"])):
+        errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     expense = ProjectExpense(project=project, kind="expense", person_name=data.get("person_name", ""), percent=Decimal("0"),
@@ -1292,6 +1299,10 @@ def update_tally_expense(project_id, expense_id):
     project = _project_or_404(project_id)
     expense = _tally_or_404(project, expense_id)
     amount, account, data, errors = _tally_fields(_json_object())
+    paid = expense.payments[0] if expense.payments else None
+    freed = paid.amount if paid is not None and paid.payment_account == account else 0      # an edit gives back what it already took
+    if not errors and account and (short := spend_error(account, amount, data["entry_date"], freed=freed)):
+        errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     expense.amount, expense.entry_date, expense.note = amount, data["entry_date"], data["note"]

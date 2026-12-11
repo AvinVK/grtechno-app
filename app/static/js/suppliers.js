@@ -170,7 +170,7 @@
       field('amount', 'Amount', amountInput, { wide: true,
         hint: data.credit > 0 ? `${money(data.credit, cur)} is due. Paying more is allowed - the extra is recorded as an advance to ${data.name}.`
           : `Nothing is due to ${data.name}. A payment now is recorded as an advance.` }),
-      field('payment_account', 'Paid from', accountSel, { wide: true }),
+      window.LD.withBalance(field('payment_account', 'Paid from', accountSel, { wide: true }), accountSel),
       field('mode', 'Mode of payment', modeSel, { wide: true }),
       payBox,
       field('entry_date', 'Date', dateInput, { wide: true }),

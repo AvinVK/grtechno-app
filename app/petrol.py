@@ -20,6 +20,7 @@ from decimal import Decimal
 from flask import Blueprint, abort, g, jsonify, render_template, request
 
 from .auth import PROJECT_MANAGER_ROLE_KEYS, can_manage_fooding, visible_projects
+from .accounts import spend_error
 from .constants import PETROL_RATE_PER_KM
 from .fooding import PAYMENT_MODES
 from .extensions import db
@@ -285,6 +286,8 @@ def approve_payout(payout_id):
         elif amount > payout.amount:
             shown = f"{payout.amount:,.2f}".rstrip("0").rstrip(".")
             errors["amount"] = f"Only {settings_for_client()['currency']}{shown} was asked for"
+    if not errors and (short := spend_error(account, amount)):
+        errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     payout.status = "paid"
@@ -338,6 +341,8 @@ def approve_cash_request(entry_id):
     mode = (payload or {}).get("payment_mode") if isinstance(payload, dict) else None
     if mode not in PAYMENT_MODES:
         return jsonify(error="Choose how it was paid", fields={"payment_mode": "Choose how it was paid"}), 422
+    if short := spend_error(mode, entry.amount):
+        return jsonify(error=short, fields={"payment_mode": short}), 422
     entry.cash_status = "paid"
     entry.cash_mode = mode
     entry.cash_decided_by_code = g.user.code

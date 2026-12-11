@@ -30,7 +30,7 @@
     overlay.onclick = (e) => { if (e.target === overlay) finish(); };
     cancelBtn.onclick = () => finish();
     const form = h('div', { class: 'amount-sheet-form' },
-      field('from_account', 'From', fromSel), field('to_account', 'To', toSel),
+      window.LD.withBalance(field('from_account', 'From', fromSel), fromSel), window.LD.withBalance(field('to_account', 'To', toSel), toSel),
       field('amount', 'Amount', amountInput), field('entry_date', 'Date', dateSel),
       field('note', 'Note', noteInput), errEl);
     saveBtn.onclick = async () => {
@@ -108,11 +108,12 @@
     clear(view).append(
       h('ul', { class: 'card-group' }, data.accounts.map((a) => h('li', {},
       h('a', { class: 'p-row acct-row', href: `#${encodeURIComponent(a.name)}` },
+        // What the account holds now - the opening amount plus what came in less what went out - sits next to its name, in red
+        // (kohal, 2026-12-11: "show the current balance next to the bank account name in red").
         h('span', { class: 'p-main' },
-          h('span', { class: 'row-title' }, a.name),
+          h('span', { class: 'row-title acct-title' }, a.name, h('span', { class: 'acct-balance' }, money(a.balance, data.currency))),
           h('span', { class: 'row-sub' }, [a.opening ? `Opening ${money(a.opening.amount, data.currency)} on ${fmtDate(a.opening.date)}` : null,
-            `In ${money(a.credits, data.currency)}`, `Out ${money(a.debits, data.currency)}`, plural(a.count, 'entry', 'entries')].filter(Boolean).join(' · '))),
-        h('span', { class: 'row-value' }, money(a.balance, data.currency)))))));
+            `In ${money(a.credits, data.currency)}`, `Out ${money(a.debits, data.currency)}`, plural(a.count, 'entry', 'entries')].filter(Boolean).join(' · '))))))));
   }
 
   async function showAccount(name) {

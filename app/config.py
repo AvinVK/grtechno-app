@@ -14,6 +14,10 @@ DEFAULT_SECRET = "dev-only-change-me"
 
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY") or DEFAULT_SECRET
+    # No payment may take an account below zero (kohal, 2026-12-11: "bank can never go in negative balance") - see accounts.spend_error. Always on;
+    # deliberately not read from the environment. Only the test suite's own config turns it off, for the many tests that pay out of an account
+    # they never put money into; tests/test_account_limits.py turns it back on.
+    ACCOUNT_BALANCE_LIMIT = True
     TIMEZONE = os.environ.get("TIMEZONE", "Asia/Kolkata")
     # Checking in normally needs a location (see app/attendance.py) - set to 0 in a LOCAL .env only
     # (kohal, 2026-10-16: "just in dev") to skip that while testing on a machine/emulator where location is

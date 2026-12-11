@@ -26,6 +26,7 @@ from decimal import Decimal
 
 from flask import Blueprint, abort, g, jsonify, request
 
+from .accounts import spend_error
 from .constants import PAYMENT_ACCOUNTS
 from .extensions import db
 from .models import SalaryAdvance, Worker, settings_for_client
@@ -248,6 +249,8 @@ def give_advance():
     except ValueError:
         given = None
         errors["given_date"] = "Pick the day"
+    if not errors and (short := spend_error(account, amount, given)):
+        errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     adv = SalaryAdvance(worker_id=worker.id, amount=amount, months=months, first_month=first_month, given_date=given,
