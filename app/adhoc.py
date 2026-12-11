@@ -387,7 +387,7 @@ def add_payment(project_id):
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     project.payments.append(ProjectPayment(
         label="Received", amount=amount, mode=payload["mode"], paid_date=f.data.get("paid_date") or today_local(),
-        position=len(project.payments) + 1))
+        position=len(project.payments) + 1, recorded_at=utcnow()))
     db.session.commit()
     return jsonify(adhoc=stage_info(project)), 201
 

@@ -73,6 +73,26 @@ def test_fooding_cash_given_and_lead_advance_show_with_who_asked(admin_client):
     assert d["entries"][2]["requested_by"] is not None and (d["credits"], d["debits"], d["balance"]) == (2000.0, 750.0, 1250.0)
 
 
+def test_a_won_leads_advance_counts_once_as_its_project_payment(client, admin_client):
+    # Winning a lead copies its advance into the new project's first payment - the Accounts ledger counted both copies
+    # (kohal, 2026-12-11: "the advance payment is getting added twice").
+    from conftest import win_lead
+    lead = client.post("/api/leads", json={"company": "Patni automobile", "contact_name": "Mahesh", "phone": "9800000001",
+                                           "service": "Sprinklers setup", "est_value": 1000000}).get_json()
+    win_lead(client, admin_client, lead["id"])
+    d = admin_client.get("/api/accounts/detail", query_string={"name": "GR BB"}).get_json()
+    assert [(e["kind"], e["reason"], e["amount"]) for e in d["entries"]] == [("credit", "Project payment", 100000.0)]
+    assert d["credits"] == 100000.0
+    rows = admin_client.get("/api/reports/transactions/view", query_string={"from": "2026-09-01", "to": "2026-09-30"}).get_json()
+    assert rows["received"] == 100000.0
+
+    # A lead whose project is gone (deleted) still has its advance on the books.
+    db.session.delete(Project.query.one())
+    db.session.commit()
+    d = admin_client.get("/api/accounts/detail", query_string={"name": "GR BB"}).get_json()
+    assert [(e["reason"], e["amount"]) for e in d["entries"]] == [("Lead advance", 100000.0)]
+
+
 def _fund(account, amount):
     _payment(account, amount)
     db.session.commit()

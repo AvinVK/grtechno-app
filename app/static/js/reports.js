@@ -10,7 +10,7 @@
 (() => {
   'use strict';
 
-  const { $, h, clear, api, field, selectField, searchField, dateField, money, closeOnBack } = window.LD;
+  const { $, h, clear, api, field, selectField, searchField, dateField, money, closeOnBack, entryTime } = window.LD;
   const view = $('#view');
   const picked = {};                     // report key -> { month, <filter key>: value }
 
@@ -198,7 +198,7 @@
 
     const entryRow = (e, cur) => h('li', { class: 'p-row' },
       h('span', { class: 'p-main' }, h('span', { class: 'row-title' }, e.reason),
-        h('span', { class: 'row-sub' }, [e.party, e.detail, e.account || '(no account)'].filter(Boolean).join(' · '))),
+        h('span', { class: 'row-sub' }, [entryTime(e), e.party, e.detail, e.account || '(no account)'].filter(Boolean).join(' · '))),
       h('span', { class: `row-value ${e.kind === 'credit' ? 'acct-credit' : 'acct-debit'}` }, `${e.kind === 'credit' ? '+' : '−'}${exact(e.amount, cur)}`));
 
     const dayRow = (day, cur) => {

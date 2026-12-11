@@ -275,8 +275,12 @@ def _apply(lead: Lead, data: dict) -> None:
     quote_just_sent = bool(data.get("quote_sent_date")) and not lead.quote_sent_date
     wo_just_set = bool(data.get("work_order_no")) and not lead.work_order_no
 
+    advance_before = (lead.advance_amount, lead.advance_date, lead.advance_mode)
     for field, value in data.items():
         setattr(lead, field, value)
+    # The time Accounts shows on the advance (kohal, 2026-12-11) - stamped whenever it is entered or changed.
+    if (lead.advance_amount, lead.advance_date, lead.advance_mode) != advance_before:
+        lead.advance_recorded_at = utcnow() if lead.advance_amount is not None else None
 
     if service_ids is not None:
         lead.services = Service.query.filter(Service.id.in_(service_ids)).all() if service_ids else []

@@ -119,6 +119,9 @@ class Lead(db.Model):
     advance_date = db.Column(db.Date, nullable=True)
     advance_mode = db.Column(db.String(40), nullable=False, default="", server_default="")
     advance_comments = db.Column(db.Text, nullable=False, default="", server_default="")
+    # When the advance was entered (naive UTC) - the time Accounts shows on it (kohal, 2026-12-11: "timestamps like hh:mm:ss for every account
+    # transaction"). Null on an advance from before this existed; app/accounts.py works its time out from the lead's history instead.
+    advance_recorded_at = db.Column(db.DateTime, nullable=True)
     enquired_by_id = db.Column(db.Integer, db.ForeignKey("workers.id", ondelete="SET NULL"), nullable=True)
 
     owner = db.relationship("User")
@@ -578,6 +581,22 @@ class AdhocItem(db.Model):
         }
 
 
+def keep_recorded_at(old_rows, new_rows):
+    """Stamp when each paid step of a payment schedule was entered (kohal, 2026-12-11: "timestamps like hh:mm:ss for every account transaction").
+    A project's payment schedule, and a worker's salary/wages log, is saved as a whole new list, so a paid step that is still there unchanged (the same
+    amount, account and paid date) keeps the time it had; one that is newly paid, or whose payment changed, is stamped now. Unpaid steps have none."""
+    pool = [(o.amount, o.mode, o.paid_date, o.recorded_at) for o in old_rows if o.paid_date]
+    now = utcnow()
+    for row in new_rows:
+        if not row.paid_date:
+            row.recorded_at = None
+            continue
+        match = next((i for i, (amount, mode, paid, _at) in enumerate(pool)
+                      if amount == row.amount and mode == row.mode and paid == row.paid_date), None)
+        row.recorded_at = pool.pop(match)[3] if match is not None else now
+    return new_rows
+
+
 class ProjectPayment(db.Model):
     """One step of a project's payment schedule (advance, on delivery, on completion, ...)."""
 
@@ -592,6 +611,8 @@ class ProjectPayment(db.Model):
     mode = db.Column(db.String(40), nullable=False, default="", server_default="")
     paid_date = db.Column(db.Date, nullable=True)
     comments = db.Column(db.Text, nullable=False, default="", server_default="")
+    # When the payment was entered as paid (naive UTC), for the time on Accounts - see keep_recorded_at.
+    recorded_at = db.Column(db.DateTime, nullable=True)
 
     project = db.relationship("Project", back_populates="payments")
 
@@ -2289,6 +2310,8 @@ class WorkerPayment(db.Model):
     # month 1 to 15 And 16 to 30 or 31" - see app/payroll.py's own docstring for the full picture; this is
     # what lets Payroll's Overview match a payment to the slot it was actually for.
     period_start = db.Column(db.Date, nullable=True)
+    # When the payment was entered as paid (naive UTC), for the time on Accounts - see keep_recorded_at.
+    recorded_at = db.Column(db.DateTime, nullable=True)
 
     worker = db.relationship("Worker", back_populates="payments")
 

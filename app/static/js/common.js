@@ -654,6 +654,15 @@ window.LD = (() => {
      figure for the on-screen total; purchaseAmount is what is sent, to the paisa - or what was typed, as typed, if either box doesn't hold a
      usable number, so the server's own message for that box still shows. */
   const purchaseBase = (cost, qty) => { const c = Number(cost) || 0; const q = Number(qty); return q > 0 ? c * q : c; };
+  // When an Accounts / Transactions entry was entered (kohal, 2026-12-11: "timestamps like hh:mm:ss for every account transaction"):
+  // "14:32:05", or "14:32:05 (entered 10 Dec)" when it was typed in on a later day than its date; '' when no time was kept.
+  const entryTime = (e) => {
+    if (!e || !e.time) return '';
+    if (!e.entered) return e.time;
+    const [y, m, d] = e.entered.split('-').map(Number);
+    return `${e.time} (entered ${new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })})`;
+  };
+
   const purchaseAmount = (cost, qty) => {
     const c = Number(String(cost ?? '').trim());
     const q = Number(String(qty ?? '').trim());
@@ -834,7 +843,7 @@ window.LD = (() => {
 
   return {
     PAY_APPS, payLink, openPayApp, payAppPicker,
-    $, h, clear, api, toast, confirm: confirmBox, plural, purchaseBase, purchaseAmount, money, fmtShort, field, showFieldErrors, pincodeLookup,
+    $, h, clear, api, toast, confirm: confirmBox, plural, purchaseBase, purchaseAmount, entryTime, money, fmtShort, field, showFieldErrors, pincodeLookup,
     findSimilarMaterials, similarMaterialDialog, checkSimilarMaterial, similarMaterialHint,
     pickList, selectField, searchField, searchAddField, categoryPicker, rolePicker, pickDate, dateField, pickTime, timeField, closeOnBack,
   };

@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const { $, h, clear, api, money, plural, toast, confirm, field, selectField, dateField, closeOnBack, showFieldErrors } = window.LD;
+  const { $, h, clear, api, money, plural, toast, confirm, field, selectField, dateField, closeOnBack, showFieldErrors, entryTime } = window.LD;
   const view = $('#view');
 
   const fmtDate = (iso) => {
@@ -139,7 +139,8 @@
         h('span', { class: 'p-main' },
           // Who the money went to / came from is the headline (kohal, 2026-10-31); asked-by and approved-by follow where known.
           h('span', { class: 'row-title' }, e.party ? `${credit ? 'From' : 'To'} ${e.party}` : e.reason),
-          h('span', { class: 'row-sub' }, [e.detail, fmtDate(e.date), who].filter(Boolean).join(' · ')),
+          // The day it happened and the time it was entered, hh:mm:ss like a bank statement (kohal, 2026-12-11).
+          h('span', { class: 'row-sub' }, [e.detail, [fmtDate(e.date), entryTime(e)].filter(Boolean).join(', '), who].filter(Boolean).join(' · ')),
           h('span', { class: `chip ${credit ? 'chip-role' : 'chip-off'}` }, e.reason)),
         h('span', { class: `row-value ${credit ? 'acct-credit' : 'acct-debit'}` }, `${credit ? '+' : '−'}${money(e.amount, cur)}`));
     }
