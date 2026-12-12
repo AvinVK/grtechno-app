@@ -251,6 +251,23 @@ def test_an_allotment_shows_up_as_its_own_entry(app, accounts_client):
     assert entries[0]["kind"] == "allot" and entries[0]["amount"] == 750.0 and entries[0]["payment_mode"] == "GR BB"
 
 
+def _decide_expense(action, entry_id):
+    """The admin approves or rejects an employee's expense (kohal, 2026-12-12: an expense only comes off the balance once approved)."""
+    from flask import current_app
+    admin = signed_in(current_app, make_user("Expense Admin", is_admin=True))
+    return admin.post(f"/api/fooding/expenses/{entry_id}/{action}")
+
+
+def _spend_approved(who, amount, purpose="Travel"):
+    """Log an expense as the worker and have the admin approve it - for the tests that only care about the balance."""
+    res = who.post("/api/fooding/me/expenses", json={"amount": amount, "purpose": purpose})
+    assert res.status_code == 201, res.get_json()
+    entry_id = max(r["id"] for r in res.get_json()["requests"])
+    done = _decide_expense("approve", entry_id)
+    assert done.status_code == 200, done.get_json()
+    return who.get("/api/fooding/me").get_json()
+
+
 # ---------- a daily-wage worker's own "+ Add expense" (kohal, 2026-10-18) ----------
 
 def test_a_worker_can_log_an_expense_against_their_own_balance(app, accounts_client):
@@ -262,13 +279,14 @@ def test_a_worker_can_log_an_expense_against_their_own_balance(app, accounts_cli
     res = who.post("/api/fooding/me/expenses", json={"amount": "150", "purpose": "Auto fare to site"})
     assert res.status_code == 201
     body = res.get_json()
-    assert body["fooding"]["remaining"] == 850.0
-    assert len(body["entries"]) == 2   # the allot entry, plus this one
-    expense = next(e for e in body["entries"] if e["kind"] == "expense")
-    assert expense["amount"] == 150.0 and expense["payment_mode"] == "Fooding balance" and expense["purpose"] == "Auto fare to site"
+    assert body["fooding"]["remaining"] == 1000.0           # nothing comes off until the admin approves it
+    assert len(body["entries"]) == 1 and body["requests"][0]["status"] == "pending"
 
-    data = who.get("/api/fooding/me").get_json()["fooding"]
-    assert data["remaining"] == 850.0
+    assert _decide_expense("approve", body["requests"][0]["id"]).status_code == 200
+    data = who.get("/api/fooding/me").get_json()
+    assert data["fooding"]["remaining"] == 850.0 and data["requests"] == []
+    expense = next(e for e in data["entries"] if e["kind"] == "expense")
+    assert expense["amount"] == 150.0 and expense["payment_mode"] == "Fooding balance" and expense["purpose"] == "Auto fare to site"
 
 
 def test_an_expense_needs_amount_and_purpose(app, accounts_client):
@@ -287,8 +305,7 @@ def test_an_expense_cannot_exceed_whats_remaining(app, accounts_client):
     res = who.post("/api/fooding/me/expenses", json={"amount": "150", "payment_mode": "CASH", "purpose": "Travel"})
     assert res.status_code == 422 and "amount" in res.get_json()["fields"]
     # exactly the remaining balance is fine
-    res = who.post("/api/fooding/me/expenses", json={"amount": "100", "payment_mode": "CASH", "purpose": "Travel"})
-    assert res.status_code == 201 and res.get_json()["fooding"]["remaining"] == 0.0
+    assert _spend_approved(who, "100")["fooding"]["remaining"] == 0.0
 
 
 def test_only_a_daily_wage_worker_can_log_their_own_expense(client):
@@ -408,8 +425,7 @@ def test_ticking_fooding_opt_in_in_employee_management_makes_them_eligible(app, 
     assert who.get("/api/fooding/me").get_json()["fooding"]["is_paused"] is True
     accounts_client.post(f"/api/fooding/{wid}/resume")
 
-    res = who.post("/api/fooding/me/expenses", json={"amount": "200", "payment_mode": "GR BB", "purpose": "Travel"})
-    assert res.status_code == 201 and res.get_json()["fooding"]["remaining"] == 700.0
+    assert _spend_approved(who, "200")["fooding"]["remaining"] == 700.0
 
 
 def test_unticking_fooding_opt_in_removes_eligibility_again(app, admin_client):
@@ -623,9 +639,11 @@ def test_an_employees_own_expense_comes_out_of_their_fooding_balance_with_no_acc
     allot(accounts_client, wid, {"amount": "1000", "payment_mode": "CASH"})
     res = who.post("/api/fooding/me/expenses", json={"amount": "250", "purpose": "Bus fare"})   # note: no payment_mode
     assert res.status_code == 201
-    entry = [e for e in res.get_json()["entries"] if e["kind"] == "expense"][0]
-    assert (entry["amount"], entry["payment_mode"], entry["purpose"]) == (250.0, "Fooding balance", "Bus fare")
-    assert res.get_json()["fooding"]["remaining"] == 750.0
+    waiting = res.get_json()["requests"][0]
+    assert (waiting["amount"], waiting["payment_mode"], waiting["purpose"], waiting["status"]) == (250.0, "Fooding balance", "Bus fare", "pending")
+    assert res.get_json()["fooding"]["remaining"] == 1000.0
+    assert _decide_expense("approve", waiting["id"]).status_code == 200
+    assert who.get("/api/fooding/me").get_json()["fooding"]["remaining"] == 750.0
     # ... and still can't spend more than is there.
     assert who.post("/api/fooding/me/expenses", json={"amount": "5000", "purpose": "x"}).status_code == 422
 
@@ -713,3 +731,67 @@ def test_an_older_entry_with_no_creator_is_not_marked_automatic(app, accounts_cl
             e.created_by_code = None                              # as an entry from before approvals existed
         db.session.commit()
     assert all(not e["auto"] for e in admin_client.get(f"/api/fooding/{wid}").get_json()["entries"])
+
+
+# ---------- an employee's expense needs the admin's approval (kohal, 2026-12-12) ----------
+# "the fooding amount is getting misused. if the fooding amount is used for something other than fooding then it should go to
+# admin approval. there should be a new approval subtab in fooding and there it should show the approval request."
+
+def test_an_expense_waits_for_the_admin_and_only_then_comes_off_the_balance(app, accounts_client):
+    who, wid = daily_wage_user(app)
+    allot(accounts_client, wid, {"amount": "1000", "payment_mode": "CASH"})
+    res = who.post("/api/fooding/me/expenses", json={"amount": "300", "purpose": "Bus to site"})
+    entry_id = res.get_json()["requests"][0]["id"]
+
+    admin = signed_in(app, make_user("Expense Admin", is_admin=True))
+    waiting = admin.get("/api/fooding/expenses").get_json()["pending"]
+    assert [(r["worker_name"], r["amount"], r["purpose"], r["remaining"]) for r in waiting] == [("Deepak Daily", 300.0, "Bus to site", 1000.0)]
+    assert who.get("/api/fooding/me").get_json()["fooding"]["remaining"] == 1000.0
+    assert not [e for e in admin.get(f"/api/fooding/{wid}").get_json()["entries"] if e["kind"] == "expense"]   # not in the register yet
+
+    assert admin.post(f"/api/fooding/expenses/{entry_id}/approve").status_code == 200
+    assert who.get("/api/fooding/me").get_json()["fooding"]["remaining"] == 700.0
+    assert [e["kind"] for e in admin.get(f"/api/fooding/{wid}").get_json()["entries"]].count("expense") == 1
+    listing = admin.get("/api/fooding/expenses").get_json()
+    assert listing["pending"] == [] and [(r["status"], r["decided_by_name"]) for r in listing["history"]] == [("approved", "Expense Admin")]
+    assert admin.post(f"/api/fooding/expenses/{entry_id}/approve").status_code == 409          # decided once
+
+
+def test_a_rejected_expense_never_touches_the_balance(app, accounts_client):
+    who, wid = daily_wage_user(app)
+    allot(accounts_client, wid, {"amount": "1000", "payment_mode": "CASH"})
+    entry_id = who.post("/api/fooding/me/expenses", json={"amount": "300", "purpose": "Movie"}).get_json()["requests"][0]["id"]
+    assert _decide_expense("reject", entry_id).status_code == 200
+    data = who.get("/api/fooding/me").get_json()
+    assert data["fooding"]["remaining"] == 1000.0 and [r["status"] for r in data["requests"]] == ["rejected"]
+    assert not [e for e in data["entries"] if e["kind"] == "expense"]
+
+
+def test_what_is_already_waiting_counts_against_the_balance(app, accounts_client):
+    who, wid = daily_wage_user(app)
+    allot(accounts_client, wid, {"amount": "500", "payment_mode": "CASH"})
+    assert who.post("/api/fooding/me/expenses", json={"amount": "400", "purpose": "A"}).status_code == 201
+    res = who.post("/api/fooding/me/expenses", json={"amount": "200", "purpose": "B"})        # only 100 is free
+    assert res.status_code == 422 and "100" in res.get_json()["fields"]["amount"]
+
+
+def test_the_employee_can_withdraw_a_waiting_expense_but_not_a_decided_one(app, accounts_client):
+    who, wid = daily_wage_user(app)
+    allot(accounts_client, wid, {"amount": "500", "payment_mode": "CASH"})
+    gone = who.post("/api/fooding/me/expenses", json={"amount": "100", "purpose": "A"}).get_json()["requests"][0]["id"]
+    assert who.post(f"/api/fooding/me/expenses/{gone}/cancel").get_json()["requests"] == []
+    assert _decide_expense("approve", gone).status_code == 409                                 # withdrawn: nothing left to approve
+    done = who.post("/api/fooding/me/expenses", json={"amount": "100", "purpose": "B"}).get_json()["requests"][0]["id"]
+    _decide_expense("approve", done)
+    assert who.post(f"/api/fooding/me/expenses/{done}/cancel").status_code == 409
+
+
+def test_only_the_admin_decides_an_expense(app, accounts_client):
+    who, wid = daily_wage_user(app)
+    allot(accounts_client, wid, {"amount": "500", "payment_mode": "CASH"})
+    entry_id = who.post("/api/fooding/me/expenses", json={"amount": "100", "purpose": "A"}).get_json()["requests"][0]["id"]
+    assert who.post(f"/api/fooding/expenses/{entry_id}/approve").status_code == 403          # not the employee
+    assert who.get("/api/fooding/expenses").status_code == 403
+    assert accounts_client.get("/api/fooding/expenses").status_code == 200                    # the accountant sees the list ...
+    assert accounts_client.post(f"/api/fooding/expenses/{entry_id}/approve").status_code == 403   # ... but cannot decide
+    assert who.get("/api/fooding/me").get_json()["fooding"]["remaining"] == 500.0

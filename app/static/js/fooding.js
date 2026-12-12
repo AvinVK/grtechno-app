@@ -36,6 +36,7 @@
     const f = data.fooding;
     const cur = data.currency;
     const entries = data.entries || [];
+    const requests = data.requests || [];
     clear(view).append(h('div', { class: 'project-detail' },
       f.is_paused ? h('p', {}, h('span', { class: 'chip chip-off' }, 'Paused')) : null,
       h('div', { class: 'client-stats' },
@@ -54,11 +55,34 @@
       f.remaining < 0 ? h('p', { class: 'hint is-negative' }, 'Your balance is below zero. The next amount credited to you is adjusted against it automatically.') : null,
       h('div', { class: 'form-actions' },
         h('button', { class: 'btn primary', type: 'button', onclick: () => openExpenseSheet(data.payment_modes, cur) }, '+ Add expense')),
+      h('p', { class: 'hint' }, 'An expense comes off your balance only once the admin approves it.'),
+      requests.length ? h('section', { class: 'p-section' },
+        h('h3', {}, 'Waiting for approval'),
+        h('ul', { class: 'card-group' }, requests.map((e) => requestRow(e, cur, data)))) : null,
       h('section', { class: 'p-section' },
         h('h3', {}, 'Expenses'),
         entries.length
           ? h('ul', { class: 'card-group' }, entries.map(entryRow(cur)))
           : h('p', { class: 'hint' }, 'Nothing logged yet - use + Add expense when you spend some of this on travel or anything else.'))));
+  }
+
+  // An expense the admin has not approved yet, or turned down - with a way to take back one still waiting.
+  function requestRow(e, cur, data) {
+    const waiting = e.status === 'pending';
+    const withdraw = async () => {
+      try {
+        const res = await api(`/api/fooding/me/expenses/${e.id}/cancel`, { method: 'POST', body: {} });
+        toast('Expense withdrawn');
+        renderOwn({ ...data, fooding: res.fooding, entries: res.entries, requests: res.requests });
+      } catch (err) { toast(err.message, true); }
+    };
+    return h('li', { class: 'p-row' },
+      h('span', { class: 'p-main' },
+        h('span', { class: 'row-title' }, e.purpose || 'Expense'),
+        h('span', { class: 'row-sub' }, fmtDate(e.entry_date)),
+        waiting ? null : h('span', { class: 'chip chip-off' }, 'Rejected'),
+        waiting ? h('button', { class: 'btn small', type: 'button', onclick: withdraw }, 'Withdraw') : null),
+      h('span', { class: 'row-value' }, money(e.amount, cur)));
   }
 
   function entryRow(cur, { forManager = false } = {}) {
@@ -107,7 +131,7 @@
     const purposeInput = h('input', { type: 'text', maxlength: 200, autocomplete: 'off', placeholder: 'e.g. Bus fare to site' });
     const errEl = h('p', { class: 'err', role: 'alert' });
     const cancelBtn = h('button', { class: 'btn', type: 'button' }, 'Cancel');
-    const saveBtn = h('button', { class: 'btn primary', type: 'button' }, 'Add expense');
+    const saveBtn = h('button', { class: 'btn primary', type: 'button' }, 'Send for approval');
     const finish = closeOnBack(() => overlay.remove());
     overlay.onclick = (e) => { if (e.target === overlay) finish(); };
     cancelBtn.onclick = () => finish();
@@ -119,8 +143,8 @@
           method: 'POST', body: { amount: amountInput.value, purpose: purposeInput.value },
         });
         finish();
-        toast('Expense added');
-        renderOwn({ fooding: res.fooding, entries: res.entries, currency: cur, payment_modes: paymentModes });
+        toast('Sent for approval');
+        renderOwn({ fooding: res.fooding, entries: res.entries, requests: res.requests, currency: cur, payment_modes: paymentModes });
       } catch (err) {
         errEl.textContent = (err.fields && Object.values(err.fields)[0]) || err.message;
         saveBtn.disabled = false;
@@ -128,6 +152,7 @@
     };
     overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true' },
       h('h2', {}, 'Add expense'),
+      h('p', { class: 'hint' }, 'The admin has to approve it before it comes off your balance.'),
       field('amount', 'Amount', amountInput),
       field('purpose', 'What was it for', purposeInput),
       errEl,
@@ -140,8 +165,9 @@
 
   /* Employees | Requests (kohal, 2026-10-27: "a subtab or request in fooding tab where one can see active
      request and history"). `waiting` is how many requests are waiting on this person, shown on the tab. */
-  const tabBar = (active, waiting) => h('div', { class: 'stage-filter', role: 'group', 'aria-label': 'Fooding section' },
-    [['employees', 'Employees', '#'], ['requests', waiting ? `Requests (${waiting})` : 'Requests', '#requests']].map(([key, label, href]) => h('a', {
+  const tabBar = (active, waiting, expenses = 0) => h('div', { class: 'stage-filter', role: 'group', 'aria-label': 'Fooding section' },
+    [['employees', 'Employees', '#'], ['requests', waiting ? `Requests (${waiting})` : 'Requests', '#requests'],
+      ['approvals', expenses ? `Approvals (${expenses})` : 'Approvals', '#approvals']].map(([key, label, href]) => h('a', {
       class: 'filter-chip', href, 'aria-current': active === key ? 'page' : null,
     }, label)));
 
@@ -152,18 +178,27 @@
     } catch (err) { return 0; }
   }
 
+  // Employees' expenses waiting for the admin (the Approvals tab's number).
+  async function expenseCount() {
+    try {
+      const r = await api('/api/fooding/expenses');
+      return r.pending.filter((p) => p.can_decide).length;
+    } catch (err) { return 0; }
+  }
+
   async function loadManage() {
     LD.resetAppbarBack?.();
     let data;
     let waiting = 0;
+    let expenses = 0;
     try {
-      [data, waiting] = await Promise.all([api('/api/fooding'), waitingCount()]);
+      [data, waiting, expenses] = await Promise.all([api('/api/fooding'), waitingCount(), expenseCount()]);
     } catch (err) {
       clear(view).append(h('p', { class: 'empty-state' }, err.message));
       return;
     }
     clear(view).append(h('div', {},
-      tabBar('employees', waiting),
+      tabBar('employees', waiting, expenses),
       h('p', { class: 'result-count' }, `${data.workers.length} daily-wage employee${data.workers.length === 1 ? '' : 's'}`),
       data.workers.length
         ? h('ul', { class: 'card-group' }, data.workers.map((w) => row(w, data.daily_amount, data.currency)))
@@ -273,6 +308,7 @@
     }
     const cur = data.currency;
     const waiting = data.pending.filter((p) => p.can_decide).length;
+    const expenses = await expenseCount();
 
     async function act(r, action, doneText, body) {
       try {
@@ -340,7 +376,7 @@
       h('span', { class: 'row-value' }, money(r.amount, cur)));
 
     clear(view).append(h('div', {},
-      tabBar('requests', waiting),
+      tabBar('requests', waiting, expenses),
       h('section', { class: 'p-section' },
         h('h3', {}, 'Active'),
         data.pending.length
@@ -353,9 +389,64 @@
           : h('p', { class: 'hint' }, 'Nothing decided yet.'))));
   }
 
+  /* ---------- Approvals: what employees spent from their fooding balance on something other than food ---------- */
+
+  async function showApprovals() {
+    LD.resetAppbarBack?.();
+    clear(view).append(h('p', { class: 'loading' }, 'Loading\u2026'));
+    let data;
+    let waiting = 0;
+    try {
+      [data, waiting] = await Promise.all([api('/api/fooding/expenses'), waitingCount()]);
+    } catch (err) {
+      clear(view).append(h('p', { class: 'empty-state' }, err.message));
+      return;
+    }
+    const cur = data.currency;
+    const expenses = data.pending.filter((p) => p.can_decide).length;
+
+    async function act(r, action, doneText) {
+      try {
+        await api(`/api/fooding/expenses/${r.id}/${action}`, { method: 'POST', body: {} });
+        toast(doneText);
+        await showApprovals();
+      } catch (err) { toast(err.message, true); }
+    }
+
+    const activeRow = (r) => h('li', { class: 'card approval-row' },
+      h('div', { class: 'approval-main' },
+        h('strong', {}, `${r.worker_name} \u00b7 ${money(r.amount, cur)}`),
+        h('span', {}, r.purpose || 'Expense'),
+        h('span', { class: 'hint' }, [fmtDate(r.entry_date), `balance ${money(r.remaining, cur)}`].join(' \u00b7 '))),
+      h('div', { class: 'approval-actions' },
+        r.can_decide ? h('button', { class: 'btn small primary', type: 'button', onclick: () => act(r, 'approve', 'Approved') }, 'Approve') : null,
+        r.can_decide ? h('button', { class: 'btn small', type: 'button', onclick: () => act(r, 'reject', 'Rejected') }, 'Reject') : null));
+
+    const historyRow = (r) => h('li', { class: 'p-row' },
+      h('span', { class: 'p-main' },
+        h('span', { class: 'row-title' }, `${r.worker_name} \u00b7 ${r.purpose || 'Expense'}`),
+        h('span', { class: 'row-sub' }, [fmtDate(r.entry_date), r.decided_by_name ? `${r.status === 'cancelled' ? 'withdrawn' : r.status} by ${r.decided_by_name}` : null].filter(Boolean).join(' \u00b7 ')),
+        h('span', { class: `chip ${STATUS[r.status][1]}` }, STATUS[r.status][0])),
+      h('span', { class: 'row-value' }, money(r.amount, cur)));
+
+    clear(view).append(h('div', {},
+      tabBar('approvals', waiting, expenses),
+      h('section', { class: 'p-section' },
+        h('h3', {}, 'Active'),
+        data.pending.length
+          ? h('ul', { class: 'card-group' }, data.pending.map(activeRow))
+          : h('p', { class: 'hint' }, 'Nothing waiting. When an employee spends some of their fooding balance on something other than food, it shows up here for the admin to approve.')),
+      h('section', { class: 'p-section' },
+        h('h3', {}, 'History'),
+        data.history.length
+          ? h('ul', { class: 'card-group' }, data.history.map(historyRow))
+          : h('p', { class: 'hint' }, 'Nothing decided yet.'))));
+  }
+
   function route() {
     const m = /^#p(\d+)$/.exec(window.location.hash);
     if (m) return showPerson(Number(m[1]));
+    if (window.location.hash === '#approvals') return showApprovals();
     if (window.location.hash === '#requests') return showRequests();
     return loadManage();
   }

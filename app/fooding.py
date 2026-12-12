@@ -168,8 +168,15 @@ def my_fooding():
     db.session.commit()
     return jsonify(fooding=account.to_dict() if account else _empty_dict(worker),
                    entries=[e.to_dict() for e in _approved(account.entries)] if account else [],
-                   payment_modes=list(PAYMENT_MODES),
+                   requests=_own_expense_requests(account), payment_modes=list(PAYMENT_MODES),
                    currency=settings_for_client()["currency"])
+
+
+def _own_expense_requests(account):
+    """The person's expenses still waiting for the admin, and the ones turned down - everything else is in `entries`."""
+    if account is None:
+        return []
+    return [e.to_dict() for e in account.entries if e.kind == "expense" and e.status in ("pending", "rejected")]
 
 
 def _amount_and_mode(payload, *, balance_cap=None):
@@ -200,7 +207,11 @@ def add_my_expense():
     """A daily-wage worker spending some of their own fooding balance on something other than the
     automatic daily food deduction (kohal, 2026-10-18: "the daily wages employee can also use the money for
     travelling or for any reason... the amount, how was it paid and for what was it used") - capped at
-    what's actually left, same as the admin can't approve a stock issue past what's in stock."""
+    what's actually left, same as the admin can't approve a stock issue past what's in stock.
+
+    It is only a request until the admin approves it (kohal, 2026-12-12: "the fooding amount is getting misused. if the
+    fooding amount is used for something other than fooding then it should go to admin approval") - nothing comes off
+    the balance yet, but what is already waiting is counted against it, so the same money can't be asked for twice."""
     worker = own_worker()
     if worker is None or not worker.fooding_eligible:
         abort(403, "Fooding is only for daily-wage or fooding-eligible employees.")
@@ -208,7 +219,8 @@ def add_my_expense():
     if not isinstance(payload, dict):
         abort(415, "Send a JSON object")
     account = account_for(worker, create=True)
-    amount, _mode, errors = _amount_and_mode(payload, balance_cap=max(account.remaining, Decimal("0")))
+    waiting = sum((e.amount for e in account.entries if e.kind == "expense" and e.status == "pending"), Decimal("0"))
+    amount, _mode, errors = _amount_and_mode(payload, balance_cap=max(account.remaining - waiting, Decimal("0")))
     errors.pop("payment_mode", None)            # no account to pick - it always comes out of their own balance
     mode = FOODING_SOURCE
     purpose = str(payload.get("purpose") or "").strip()[:200]
@@ -216,11 +228,31 @@ def add_my_expense():
         errors.setdefault("purpose", "Say what it was for")
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
-    account.deducted_total += amount
-    db.session.add(FoodingEntry(account=account, kind="expense", amount=amount, payment_mode=mode,
+    db.session.add(FoodingEntry(account=account, kind="expense", amount=amount, payment_mode=mode, status="pending",
                                  purpose=purpose, entry_date=today_local(), created_by_code=g.user.code))
     db.session.commit()
-    return jsonify(fooding=account.to_dict(), entries=[e.to_dict() for e in _approved(account.entries)]), 201
+    return jsonify(fooding=account.to_dict(), entries=[e.to_dict() for e in _approved(account.entries)],
+                   requests=_own_expense_requests(account)), 201
+
+
+@bp.post("/api/fooding/me/expenses/<int:entry_id>/cancel")
+def cancel_my_expense(entry_id):
+    """Take back an expense that is still waiting for the admin."""
+    worker = own_worker()
+    if worker is None or not worker.fooding_eligible:
+        abort(403, "Fooding is only for daily-wage or fooding-eligible employees.")
+    entry = db.session.get(FoodingEntry, entry_id)
+    if entry is None or entry.kind != "expense" or entry.account.worker_id != worker.id:
+        abort(404)
+    if entry.status != "pending":
+        abort(409, "This expense has already been decided.")
+    entry.status = "cancelled"
+    entry.decided_by_code = g.user.code
+    entry.decided_at = utcnow()
+    db.session.commit()
+    account = entry.account
+    return jsonify(fooding=account.to_dict(), entries=[e.to_dict() for e in _approved(account.entries)],
+                   requests=_own_expense_requests(account))
 
 
 # ---------- admin/accountant management ----------
@@ -382,6 +414,62 @@ def approve_request(entry_id):
 @bp.post("/api/fooding/requests/<int:entry_id>/reject")
 def reject_request(entry_id):
     return _decide_request(entry_id, "rejected")
+
+
+# ---------- expenses an employee logged: only the admin approves them ----------
+
+def _expense_or_404(entry_id):
+    entry = db.session.get(FoodingEntry, entry_id)
+    if entry is None or entry.kind != "expense":
+        abort(404)
+    return entry
+
+
+@bp.get("/api/fooding/expenses")
+def list_expenses():
+    """The Approvals subtab (kohal, 2026-12-12): what employees spent from their fooding balance on something other than the
+    daily food, waiting for the admin, and the history of every one decided since. Expenses the app itself recorded (cash
+    handed over for purchases) are approved when made and are not in here."""
+    _manage_only()
+    pending = (FoodingEntry.query.filter_by(kind="expense", status="pending").order_by(FoodingEntry.created_at).all())
+    history = (FoodingEntry.query.filter(FoodingEntry.kind == "expense", FoodingEntry.status.in_(("approved", "rejected", "cancelled")),
+                                         FoodingEntry.decided_at.isnot(None))
+               .order_by(FoodingEntry.decided_at.desc(), FoodingEntry.id.desc()).limit(200).all())
+    rows = []
+    for e in pending:
+        account_for(e.account.worker)                        # bring the balance up to today before showing it
+        d = e.to_dict()
+        d["can_decide"] = g.user.is_admin
+        d["remaining"] = float(e.account.remaining)
+        rows.append(d)
+    db.session.commit()
+    return jsonify(pending=rows, history=[e.to_dict() for e in history], currency=settings_for_client()["currency"])
+
+
+def _decide_expense(entry_id, status):
+    if not g.user.is_admin:
+        abort(403, "Only the admin can approve or reject an expense from a fooding balance.")
+    entry = _expense_or_404(entry_id)
+    if entry.status != "pending":
+        abort(409, "This expense has already been decided.")
+    if status == "approved":
+        account = account_for(entry.account.worker, create=True)
+        account.deducted_total += entry.amount                # only now does it come off the balance
+    entry.status = status
+    entry.decided_by_code = g.user.code
+    entry.decided_at = utcnow()
+    db.session.commit()
+    return jsonify(expense=entry.to_dict())
+
+
+@bp.post("/api/fooding/expenses/<int:entry_id>/approve")
+def approve_expense(entry_id):
+    return _decide_expense(entry_id, "approved")
+
+
+@bp.post("/api/fooding/expenses/<int:entry_id>/reject")
+def reject_expense(entry_id):
+    return _decide_expense(entry_id, "rejected")
 
 
 @bp.post("/api/fooding/requests/<int:entry_id>/cancel")
