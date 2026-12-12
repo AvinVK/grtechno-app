@@ -90,3 +90,29 @@ def test_the_petrol_report_shows_rides_approvals_payments_and_what_is_owed(app, 
     people = _rows(wb, "Employees")
     assert people[1][:8] == ["Rider Ravi", 1, 20, 80.0, 0.0, 0, 30.0, 50.0]                 # 80 approved, 30 paid: 50 still owed
     assert _rows(wb, "Summary")[3][1] == 4                                                    # the rate per km
+
+
+# ---------- the Expenses report, by type (kohal, 2026-12-12: "i need report of these heads as well") ----------
+
+def test_the_expenses_report_totals_each_type_and_can_be_narrowed_to_one(admin_client):
+    def buy(head, amount, day, name="Item"):
+        res = admin_client.post("/api/admin-purchases", json={"category": "other", "expense_head": head, "material_name": name, "amount": amount,
+                                                              "payment_account": "GR BB", "entry_date": day})
+        assert res.status_code == 201, res.get_json()
+    buy("Office expenses", "500", "2026-11-03", "Tea")
+    buy("Office expenses", "250", "2026-11-09", "Paper")
+    buy("Bank EMI", "12000", "2026-11-05", "Loan")
+    buy("Bank EMI", "999", "2026-10-05", "Last month")                 # another month
+
+    wb = _book(admin_client, "expenses", "2026-11")
+    assert wb.sheetnames == ["Summary", "Expenses"]
+    summary = {r[0]: r[1:] for r in _rows(wb, "Summary") if r[0]}
+    assert summary["Office expenses"] == [2, 750.0] and summary["Bank EMI"] == [1, 12000.0] and summary["Travelling expenses"] == [0, 0]
+    assert summary["Total"] == [3, 12750.0]
+    detail = _rows(wb, "Expenses")[1:]
+    assert [(r[1], r[2], r[4]) for r in detail] == [("Office expenses", "Tea", 500.0), ("Office expenses", "Paper", 250.0), ("Bank EMI", "Loan", 12000.0)]
+
+    only = admin_client.get("/api/reports/expenses", query_string={"month": "2026-11", "head": "Bank EMI"})
+    wb = openpyxl.load_workbook(io.BytesIO(only.data), data_only=True)
+    assert [r[2] for r in _rows(wb, "Expenses")[1:]] == ["Loan"]
+    assert admin_client.get("/api/reports/expenses", query_string={"month": "2026-11", "head": "Nonsense"}).status_code == 422

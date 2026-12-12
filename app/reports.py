@@ -23,6 +23,7 @@ from .reference_data import PROJECT_STATUSES
 from .constants import ADHOC_STATUSES
 from .payroll import DAY_RATE_TYPES, _day_by_day, _day_rate_slot_row, _salaried_earned, salaried_month
 from .workers import EMPLOYMENT_TYPES, _period
+from .expenses_report import HEAD_OPTIONS
 from .timeutil import to_local, today_local
 from .validation import api_errors
 from .xlsx import build_workbook
@@ -442,6 +443,11 @@ def _inventory_filename(args):
     return filename(args)
 
 
+def _expenses_report(year, month, head="all"):
+    from . import expenses_report
+    return expenses_report.expenses_report(year, month, head)
+
+
 def _fooding_report(year, month):
     from . import fooding_petrol_reports
     return fooding_petrol_reports.fooding_report(year, month)
@@ -474,6 +480,8 @@ REPORTS = {
                 "build": payroll_report},
     "projects": {"title": "Projects", "about": "For each project: material used, attendance and daily wages, other expenses and commission, with totals to date.",
                  "build": projects_report, "filters": [{"key": "status", "label": "Project status", "options": PROJECT_STATUS_OPTIONS}]},
+    "expenses": {"title": "Expenses", "about": "What was spent on each expense type - office, travelling, fooding, stationery, bank EMI and the rest - with every entry and the account it was paid from.",
+                 "build": _expenses_report, "filters": [{"key": "head", "label": "Expense type", "options": HEAD_OPTIONS}]},
     "fooding": {"title": "Fooding", "about": "Each employee's fooding balance: money credited, the daily food, what they spent on other things and whether the admin approved it.",
                 "build": _fooding_report},
     "petrol": {"title": "Petrol", "about": "Rides claimed at the kilometre rate: what was approved, paid and is still owed to each employee, with every ride and payment.",
