@@ -213,8 +213,19 @@
       const isNew = index === steps.length;
       const salaried = worker.employment_type === 'regular';
       const periodChoices = salaried ? recentMonths() : recentPeriods();
+      // A new salary payment is for the first month with no payment yet, counting on from the earliest one paid for (kohal, 2026-12-12:
+      // "admin paid oct salary, its showing unpaid and for nov its showing paid" - the form always started on last month, so October
+      // paid in December was saved as November). With nothing paid for yet it starts on last month, as before.
+      const paidMonths = new Set(steps.filter((s) => s.paid_date && s.period_start).map((s) => String(s.period_start).slice(0, 7)));
+      let nextMonth = null;
+      if (paidMonths.size) {
+        let [y, m] = [...paidMonths].sort()[0].split('-').map(Number);
+        while (paidMonths.has(`${y}-${String(m).padStart(2, '0')}`)) { m += 1; if (m > 12) { m = 1; y += 1; } }
+        nextMonth = `${y}-${String(m).padStart(2, '0')}-01`;
+      }
+      const startMonth = (nextMonth && periodChoices.find((c) => c.value === nextMonth)) || periodChoices[1];
       const current = isNew
-        ? { label: '', amount: '', mode: '', paid_date: null, comments: '', period_start: periodChoices[salaried ? 1 : 0].value }
+        ? { label: '', amount: '', mode: '', paid_date: null, comments: '', period_start: (salaried ? startMonth : periodChoices[0]).value }
         : steps[index];
       const trigger = document.activeElement;
       const overlay = h('div', { class: 'overlay' });
