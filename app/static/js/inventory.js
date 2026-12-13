@@ -5,7 +5,8 @@
 (() => {
   'use strict';
 
-  const { $, h, clear, api, toast, confirm, plural, money, field, showFieldErrors, selectField, searchField, dateField, timeField, closeOnBack } = window.LD;
+  const { $, h, clear, api, toast, confirm, plural, money, field, showFieldErrors, selectField, searchField, dateField, timeField, closeOnBack,
+    unitPicker, usedInField, FREQUENCY_OPTIONS, USED_IN_OPTIONS } = window.LD;           // the last four live in common.js (shared with Admin purchase's quick-add sheets)
 
   const view = $('#view');
   const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -792,34 +793,6 @@
     return wrap;
   }
 
-  // A unit picker: the shared list (Meter, EA, LOT, JOB, PCS, KG, grown by whatever's been typed before -
-  // see MaterialUnit), plus "+ Add a new unit…". Material.unit is a plain string, not an id, so unlike
-  // supplierPicker there's no id to resolve after saving - `.value` already is the string to send, whether
-  // picked from the list or freshly typed, and the backend remembers a new one for next time on its own.
-  function unitPicker(items, value, opts = {}) {
-    const NEW = '__new_unit__';
-    const list = items.map((i) => (typeof i === 'object' ? i : { value: i, label: i }));
-    // A material already saved with a unit that's since fallen off the shared list (or just predates it)
-    // still needs to show as itself, not blank.
-    const extra = value && !list.some((i) => i.value === value) ? [{ value, label: value }] : [];
-    const options = [{ value: '', label: 'Not set' }, ...list, ...extra, { value: NEW, label: '+ Add a new unit…' }];
-    const sel = selectField(options, value || '', { title: opts.title || 'Unit', placeholder: 'Choose a unit' });
-    const typed = h('input', { type: 'text', maxlength: 20, autocomplete: 'off', placeholder: 'New unit' });
-    typed.hidden = true;
-    typed.setAttribute('aria-label', 'New unit');
-    const wrap = h('div', { class: 'category-picker' }, sel, typed);
-    sel.addEventListener('change', () => {
-      typed.hidden = sel.value !== NEW;
-      if (!typed.hidden) typed.focus();
-    });
-    Object.defineProperty(wrap, 'value', {
-      get: () => (sel.value === NEW ? typed.value.trim() : sel.value),
-      set: (v) => { sel.value = v || ''; typed.hidden = true; },
-      configurable: true,
-    });
-    return wrap;
-  }
-
   // Material name autopredict: a free-text field with a "did you mean" dropdown of its own, styled like the
   // rest of the app instead of the phone's native autofill strip (kohal, 2026-10-15 - the browser's own
   // keyboard-bar suggestion looked out of place). Narrows to materials already on file that contain what's
@@ -856,45 +829,6 @@
     return wrap;
   }
 
-  const FREQUENCY_OPTIONS = [
-    { value: '', label: 'Not set' },
-    { value: 'every_project', label: 'Every project' },
-    { value: 'special_project', label: 'Special project' },
-    { value: 'occasional', label: 'Occasional' },
-  ];
-
-  const USED_IN_OPTIONS = ['Hydrant', 'Pump house', 'Sprinkler', 'Fire alarm', 'Portable devices'];
-
-  // Which fire-protection system(s) a material is used in - any number of the fixed categories, checked
-  // inline (see the "Which states?" checklist pattern in users.js), plus Other with its own typed-in text.
-  // `.value` is an array - any ticked fixed category, and whatever was typed for Other if its box is ticked.
-  function usedInField(value, options) {
-    const chosen = new Set(value || []);
-    const otherExisting = (value || []).find((v) => !options.includes(v)) || '';
-    const boxes = options.map((opt) => {
-      const cb = h('input', { type: 'checkbox', checked: chosen.has(opt) });
-      return { opt, cb, row: h('label', { class: 'check-row' }, cb, h('span', {}, opt)) };
-    });
-    const otherCb = h('input', { type: 'checkbox', checked: !!otherExisting });
-    const otherText = h('input', { type: 'text', maxlength: 60, autocomplete: 'off', placeholder: 'Specify', value: otherExisting });
-    otherText.hidden = !otherExisting;
-    otherCb.addEventListener('change', () => {
-      otherText.hidden = !otherCb.checked;
-      if (otherCb.checked) otherText.focus(); else otherText.value = '';
-    });
-    const wrap = h('div', { class: 'used-in-field' },
-      h('div', { class: 'check-grid' }, boxes.map((b) => b.row), h('label', { class: 'check-row' }, otherCb, h('span', {}, 'Other - specify'))),
-      otherText);
-    Object.defineProperty(wrap, 'value', {
-      get: () => {
-        const picked = boxes.filter((b) => b.cb.checked).map((b) => b.opt);
-        if (otherCb.checked && otherText.value.trim()) picked.push(otherText.value.trim());
-        return picked;
-      },
-      configurable: true,
-    });
-    return wrap;
-  }
 
   // kohal, 2026-10-19: "even issue to project should have the same process as material request" - the old
   // direct-issue-from-Inventory shortcut (self-approved on the spot) is gone; stock only ever leaves via a

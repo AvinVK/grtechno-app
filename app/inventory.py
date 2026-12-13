@@ -575,6 +575,25 @@ def add_supplier():
     return jsonify(supplier={"id": supplier.id, "name": supplier.name}), 201
 
 
+def _phone_digits(text):
+    return re.sub(r"\D", "", text or "")
+
+
+@bp.get("/api/inventory/suppliers/match")
+def match_supplier():
+    """The supplier already on file with this contact number, if any (kohal, 2026-12-13: Admin purchase's "add supplier" - "if the contact
+    number is same, assign the same supplier"). Numbers are compared by their digits, the last 10 (so +91 98765 43210 and 9876543210 are one
+    number). Phones are stored encrypted, so this reads them in Python rather than asking the database."""
+    wanted = _phone_digits(request.args.get("phone"))[-10:]
+    if len(wanted) < 10:
+        return jsonify(supplier=None)
+    for s in Supplier.query.order_by(Supplier.id).all():
+        have = _phone_digits(s.phone)
+        if len(have) >= 10 and have[-10:] == wanted:
+            return jsonify(supplier={"id": s.id, "name": s.name})
+    return jsonify(supplier=None)
+
+
 @bp.patch("/api/inventory/suppliers/<int:supplier_id>")
 def update_supplier(supplier_id):
     """Fill in or correct a supplier's details and starting balance - the admin's alone."""

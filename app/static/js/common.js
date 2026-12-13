@@ -500,8 +500,192 @@ window.LD = (() => {
       input.value = it.label;
       settle();
     };
+    // Put a just-created entry into the list (skipped if already there) - then choose() can pick it - and empty the box again.
+    wrap.addItem = (it) => {
+      const entry = typeof it === 'object' ? it : { value: it, label: it };
+      if (!list.some((i) => String(i.value) === String(entry.value))) list.push(entry);
+    };
+    wrap.reset = () => { state = ''; item = null; input.value = ''; closeList(); };
     wrap.focus = () => input.focus();
     return wrap;
+  }
+
+  /* The unit picker, frequency list and "Used in" checklist of the Add material form - here so Admin purchase's quick-add sheet shares them with Inventory. */
+  // A unit picker: the shared list (Meter, EA, LOT, JOB, PCS, KG, grown by whatever's been typed before -
+  // see MaterialUnit), plus "+ Add a new unit…". Material.unit is a plain string, not an id, so unlike
+  // supplierPicker there's no id to resolve after saving - `.value` already is the string to send, whether
+  // picked from the list or freshly typed, and the backend remembers a new one for next time on its own.
+  function unitPicker(items, value, opts = {}) {
+    const NEW = '__new_unit__';
+    const list = items.map((i) => (typeof i === 'object' ? i : { value: i, label: i }));
+    // A material already saved with a unit that's since fallen off the shared list (or just predates it)
+    // still needs to show as itself, not blank.
+    const extra = value && !list.some((i) => i.value === value) ? [{ value, label: value }] : [];
+    const options = [{ value: '', label: 'Not set' }, ...list, ...extra, { value: NEW, label: '+ Add a new unit…' }];
+    const sel = selectField(options, value || '', { title: opts.title || 'Unit', placeholder: 'Choose a unit' });
+    const typed = h('input', { type: 'text', maxlength: 20, autocomplete: 'off', placeholder: 'New unit' });
+    typed.hidden = true;
+    typed.setAttribute('aria-label', 'New unit');
+    const wrap = h('div', { class: 'category-picker' }, sel, typed);
+    sel.addEventListener('change', () => {
+      typed.hidden = sel.value !== NEW;
+      if (!typed.hidden) typed.focus();
+    });
+    Object.defineProperty(wrap, 'value', {
+      get: () => (sel.value === NEW ? typed.value.trim() : sel.value),
+      set: (v) => { sel.value = v || ''; typed.hidden = true; },
+      configurable: true,
+    });
+    return wrap;
+  }
+
+
+  const FREQUENCY_OPTIONS = [
+    { value: '', label: 'Not set' },
+    { value: 'every_project', label: 'Every project' },
+    { value: 'special_project', label: 'Special project' },
+    { value: 'occasional', label: 'Occasional' },
+  ];
+
+  const USED_IN_OPTIONS = ['Hydrant', 'Pump house', 'Sprinkler', 'Fire alarm', 'Portable devices'];
+
+  // Which fire-protection system(s) a material is used in - any number of the fixed categories, checked
+  // inline (see the "Which states?" checklist pattern in users.js), plus Other with its own typed-in text.
+  // `.value` is an array - any ticked fixed category, and whatever was typed for Other if its box is ticked.
+  function usedInField(value, options) {
+    const chosen = new Set(value || []);
+    const otherExisting = (value || []).find((v) => !options.includes(v)) || '';
+    const boxes = options.map((opt) => {
+      const cb = h('input', { type: 'checkbox', checked: chosen.has(opt) });
+      return { opt, cb, row: h('label', { class: 'check-row' }, cb, h('span', {}, opt)) };
+    });
+    const otherCb = h('input', { type: 'checkbox', checked: !!otherExisting });
+    const otherText = h('input', { type: 'text', maxlength: 60, autocomplete: 'off', placeholder: 'Specify', value: otherExisting });
+    otherText.hidden = !otherExisting;
+    otherCb.addEventListener('change', () => {
+      otherText.hidden = !otherCb.checked;
+      if (otherCb.checked) otherText.focus(); else otherText.value = '';
+    });
+    const wrap = h('div', { class: 'used-in-field' },
+      h('div', { class: 'check-grid' }, boxes.map((b) => b.row), h('label', { class: 'check-row' }, otherCb, h('span', {}, 'Other - specify'))),
+      otherText);
+    Object.defineProperty(wrap, 'value', {
+      get: () => {
+        const picked = boxes.filter((b) => b.cb.checked).map((b) => b.opt);
+        if (otherCb.checked && otherText.value.trim()) picked.push(otherText.value.trim());
+        return picked;
+      },
+      configurable: true,
+    });
+    return wrap;
+  }
+
+  /* Add a new material / supplier from inside another form (kohal, 2026-12-13: Admin purchase - "if the material doesn't exist it should open
+     the add new material form ... do the same if the supplier doesn't exist"). Each is a small sheet over the form; the person comes back to
+     the form with the new one already picked. */
+  function quickSheet(title, form) {
+    const overlay = h('div', { class: 'confirm-overlay sheet-overlay' });
+    overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('h2', {}, title), form));
+    document.body.append(overlay);
+    return overlay;
+  }
+
+  // The Add material form's own fields - name, unit, frequency, used in, notes - and nothing about a first purchase (the purchase itself is the form
+  // underneath). Resolves { material } once added, { use: material } when the person chose one that already exists instead, or null when closed.
+  function quickAddMaterial({ name = '', unit = '', units = [] } = {}) {
+    return new Promise((resolve) => {
+      const nameInput = h('input', { type: 'text', maxlength: 120, autocomplete: 'off', value: name });
+      const unitSel = unitPicker(units, unit);
+      const freqSel = selectField(FREQUENCY_OPTIONS, '', { title: 'Frequency', placeholder: 'Choose how often' });
+      const usedIn = usedInField([], USED_IN_OPTIONS);
+      const notes = h('textarea', { rows: 3, maxlength: 400 });
+      const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
+      const cancelBtn = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+      const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, 'Add material');
+      let overlay = null;
+      const finish = closeOnBack((result) => { if (overlay) overlay.remove(); resolve(result ?? null); });
+      cancelBtn.onclick = () => finish(null);
+      const nameField = field('name', 'Material name', nameInput, { wide: true });
+      nameField.append(similarMaterialHint(nameInput, { isPicked: () => false, onUse: (m) => finish({ use: m }) }));
+      const form = h('form', { novalidate: true, class: 'amount-sheet-form',
+        onsubmit: async (ev) => {
+          ev.preventDefault();
+          errorBox.hidden = true;
+          showFieldErrors(form, {});
+          saveBtn.disabled = true;
+          const typed = nameInput.value.trim();
+          const similar = await findSimilarMaterials(typed);
+          if (similar.length) {
+            const choice = await similarMaterialDialog(typed, similar, { newLabel: `Add \u201c${typed}\u201d as a new material` });
+            if (!choice) { saveBtn.disabled = false; return; }
+            if (choice.use) { finish({ use: choice.use }); return; }
+          }
+          try {
+            const saved = await api('/api/inventory/materials', { method: 'POST',
+              body: { name: typed, unit: unitSel.value, frequency: freqSel.value, used_in: usedIn.value, notes: notes.value } });
+            toast('Material added');
+            finish({ material: saved.material });
+          } catch (err) {
+            errorBox.textContent = err.message;
+            errorBox.hidden = false;
+            (showFieldErrors(form, err.fields) || errorBox).focus?.();
+            saveBtn.disabled = false;
+          }
+        } },
+        errorBox, nameField,
+        field('unit', 'Unit', unitSel, { wide: true }),
+        field('frequency', 'Frequency used in material', freqSel, { wide: true }),
+        field('used_in', 'Used in', usedIn, { wide: true }),
+        field('notes', 'Notes', notes, { wide: true }),
+        h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));
+      overlay = quickSheet('Add material', form);
+    });
+  }
+
+  // A supplier is told apart by contact number (kohal, 2026-12-13): the same number as one already on file means it is that supplier, so it is
+  // used as it is; a different number is a new supplier, added with this name and number. Resolves { supplier: {id, name}, existing } or null.
+  function quickAddSupplier({ name = '' } = {}) {
+    return new Promise((resolve) => {
+      const nameInput = h('input', { type: 'text', maxlength: 160, autocomplete: 'off', value: name });
+      const phoneInput = h('input', { type: 'tel', inputmode: 'tel', maxlength: 40, autocomplete: 'off' });
+      const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
+      const cancelBtn = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+      const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, 'Add supplier');
+      let overlay = null;
+      const finish = closeOnBack((result) => { if (overlay) overlay.remove(); resolve(result ?? null); });
+      cancelBtn.onclick = () => finish(null);
+      const form = h('form', { novalidate: true, class: 'amount-sheet-form',
+        onsubmit: async (ev) => {
+          ev.preventDefault();
+          errorBox.hidden = true;
+          showFieldErrors(form, {});
+          const typedName = nameInput.value.trim();
+          const phone = phoneInput.value.trim();
+          const problems = {};
+          if (!typedName) problems.name = 'Enter the supplier\u2019s name';
+          if (phone.replace(/\D/g, '').length < 10) problems.phone = 'Enter the supplier\u2019s contact number (at least 10 digits)';
+          if (Object.keys(problems).length) { showFieldErrors(form, problems); return; }
+          saveBtn.disabled = true;
+          try {
+            const found = await api(`/api/inventory/suppliers/match?phone=${encodeURIComponent(phone)}`);
+            if (found.supplier) { toast(`That number belongs to ${found.supplier.name} \u2013 using them`); finish({ supplier: found.supplier, existing: true }); return; }
+            const created = await api('/api/inventory/suppliers', { method: 'POST', body: { name: typedName, phone } });
+            toast('Supplier added');
+            finish({ supplier: created.supplier, existing: false });
+          } catch (err) {
+            errorBox.textContent = err.message;
+            errorBox.hidden = false;
+            (showFieldErrors(form, err.fields) || errorBox).focus?.();
+            saveBtn.disabled = false;
+          }
+        } },
+        errorBox,
+        h('p', { class: 'hint' }, 'A supplier is told apart by contact number. If this number is already on file, that supplier is used.'),
+        field('name', 'Supplier name', nameInput, { wide: true }),
+        field('phone', 'Contact number', phoneInput, { wide: true }),
+        h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));
+      overlay = quickSheet('Add supplier', form);
+    });
   }
 
   /* An in-app month calendar, instead of the phone's own native date popup. Resolves the chosen date as an
@@ -879,6 +1063,7 @@ window.LD = (() => {
     PAY_APPS, payLink, openPayApp, payAppPicker,
     $, h, clear, api, toast, confirm: confirmBox, plural, purchaseBase, purchaseAmount, entryTime, withBalance, money, fmtShort, field, showFieldErrors, pincodeLookup,
     findSimilarMaterials, similarMaterialDialog, checkSimilarMaterial, similarMaterialHint,
+    unitPicker, usedInField, FREQUENCY_OPTIONS, USED_IN_OPTIONS, quickAddMaterial, quickAddSupplier,
     pickList, selectField, storeField, searchField, searchAddField, categoryPicker, rolePicker, pickDate, dateField, pickTime, timeField, closeOnBack,
   };
 })();

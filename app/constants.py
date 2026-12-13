@@ -13,6 +13,9 @@ CLOSED_STAGES = (WON, LOST)
 # (kohal: "add GR Yes bank account") - next to the other GR banks, and in addition to YES BANK, whose entries stay where they are.
 PAYMENT_ACCOUNTS = ["VK PP BB", "GR CANARA BANK", "VK GPAY SBI", "GR BB", "CASH", "GR BOB", "GR YES BANK", "CASH DHANBAD", "YES BANK", "GR BB DHANBAD NEW"]
 PAYMENT_MODES = PAYMENT_ACCOUNTS
+# "Paid from" on an admin material purchase can be Credit (kohal, 2026-12-13): nothing leaves an account now, the amount is owed to the
+# supplier and shows beside their name on the Suppliers tab until it is paid. Not an account, so it is not in PAYMENT_ACCOUNTS.
+ON_CREDIT = "Credit"
 LEGACY_PAYMENT_MODES = ["Cash", "Cheque", "Bank transfer", "UPI", "Other", "Online/UPI"]
 ACCEPTED_PAYMENT_MODES = PAYMENT_ACCOUNTS + LEGACY_PAYMENT_MODES
 

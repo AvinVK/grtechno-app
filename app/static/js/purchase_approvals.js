@@ -318,6 +318,10 @@
     const categorySel = selectField([{ value: 'material', label: 'Material' }, { value: 'other', label: 'Other expenses' }], '',
       { title: 'Category', placeholder: 'Choose a category' });
     const accountSel = selectField(data.payment_accounts.map((a) => ({ value: a, label: a })), '', { title: 'Paid from', placeholder: 'Choose an account' });
+    // A material purchase can also be bought on Credit (kohal, 2026-12-13): no account is debited, the amount is owed to the supplier.
+    const creditValue = data.credit_option || 'Credit';
+    const accountItems = data.payment_accounts.map((a) => ({ value: a, label: a }));
+    const creditItems = [...accountItems, { value: creditValue, label: 'Credit (pay the supplier later)' }];
     const materialPick = searchAddField((data.materials || []).map((m) => ({ value: m.name, label: m.name, unit: m.unit })), '', { placeholder: 'Search or add a material' });
     const nameInput = h('input', { type: 'text', maxlength: 120, autocomplete: 'off' });
     // Which kind of expense, for Other expenses (kohal, 2026-11-09).
@@ -350,6 +354,34 @@
     [amountInput, gstInput, qtyInput].forEach((el) => el.addEventListener('input', recalc));
     materialPick.addEventListener('change', () => { const it = materialPick.item; if (it && it.unit) unitInput.value = it.unit; });
 
+    // A material or supplier that is not on the list opens its own small Add form (kohal, 2026-12-13), then comes back here with the new one picked.
+    // Closing that form without adding empties the box again, so nothing half-new is left to be saved.
+    let askingMaterial = false;
+    const resolveNewMaterial = async () => {
+      const typed = materialPick.value;
+      if (askingMaterial || !typed || materialPick.item) return;
+      askingMaterial = true;
+      const res = await LD.quickAddMaterial({ name: typed, unit: unitInput.value, units: data.units || [] });
+      askingMaterial = false;
+      if (!res) { materialPick.reset(); return; }
+      const m = res.material || res.use;
+      materialPick.addItem({ value: m.name, label: m.name, unit: m.unit });
+      materialPick.choose(m.name);
+    };
+    let askingSupplier = false;
+    const resolveNewSupplier = async () => {
+      const typed = supplierPick.value;
+      if (askingSupplier || !typed || supplierPick.item) return;
+      askingSupplier = true;
+      const res = await LD.quickAddSupplier({ name: typed });
+      askingSupplier = false;
+      if (!res) { supplierPick.reset(); return; }
+      supplierPick.addItem(res.supplier.name);
+      supplierPick.choose(res.supplier.name);
+    };
+    materialPick.addEventListener('change', resolveNewMaterial);
+    supplierPick.addEventListener('change', resolveNewSupplier);
+
     const materialField = field('material_pick', 'Material', materialPick, { wide: true });
     // Live hint (kohal, 2026-11-14): a name typed in that looks like something already in stock.
     materialField.append(LD.similarMaterialHint(materialPick, { onUse: (m) => materialPick.choose(m.name) }));
@@ -359,6 +391,14 @@
     const qtyRow = h('div', { class: 'field-row' }, field('quantity', 'Quantity', qtyInput), field('unit', 'Unit', unitInput));
     const storeField = field('store_id', 'Into store', storeSel, { wide: true });
     const stockHint = h('p', { class: 'hint' }, 'A material purchase goes straight into Inventory stock, and the amount shows as a debit on the account.');
+    const creditHint = h('p', { class: 'hint' }, 'On credit: no account is debited now. The amount is added to what you owe this supplier (see Suppliers) until you pay it.');
+    const syncPaidFrom = () => {
+      const onCredit = isMaterial() && accountSel.value === creditValue;
+      accountSel.setOptions(isMaterial() ? creditItems : accountItems);
+      if (!isMaterial() && accountSel.value === creditValue) accountSel.value = '';
+      stockHint.hidden = !isMaterial() || onCredit;
+      creditHint.hidden = !onCredit;
+    };
     const costField = field('amount', 'Cost', amountInput);
     const gstRow = h('div', { class: 'field-row' }, field('gst_percent', 'GST %', gstInput), field('total', 'Total', totalInput));
     const syncCategory = () => {
@@ -368,13 +408,14 @@
       supplierPickField.hidden = !isMaterial();
       storeField.hidden = !isMaterial();
       qtyRow.hidden = !isMaterial();
-      stockHint.hidden = !isMaterial();
       gstRow.hidden = !isMaterial();
       costField.querySelector('label').textContent = isMaterial() ? 'Cost per unit (before GST)' : 'Cost';
       if (!isMaterial()) gstInput.value = '';
+      syncPaidFrom();
       recalc();
     };
     categorySel.addEventListener('change', syncCategory);
+    accountSel.addEventListener('change', syncPaidFrom);
     syncCategory();
 
     const form = h('form', { novalidate: true, class: 'amount-sheet-form',
@@ -386,13 +427,9 @@
         if (isMaterial() && materialPick.unresolved) pending.material_pick = 'Pick a material from the list, or tap + Add';
         if (isMaterial() && supplierPick.unresolved) pending.supplier_pick = 'Pick a supplier from the list, or tap + Add';
         if (Object.keys(pending).length) { (showFieldErrors(form, pending) || errorBox).focus?.(); return; }
-        // A new name that looks like something in stock - use that one, or go ahead with the new name.
-        if (isMaterial() && materialPick.value && !materialPick.item) {
-          const typed = materialPick.value;
-          const choice = await LD.checkSimilarMaterial(typed, { newLabel: `Add \u201c${typed}\u201d as a new material` });
-          if (!choice) return;
-          if (choice.use) materialPick.choose(choice.use.name);
-        }
+        // Still a new name here (the Add form was not finished): open it now - it also offers any similar material already in stock.
+        if (isMaterial() && materialPick.value && !materialPick.item) { await resolveNewMaterial(); if (!materialPick.item) return; }
+        if (isMaterial() && supplierPick.value && !supplierPick.item) { await resolveNewSupplier(); if (!supplierPick.item) return; }
         saveBtn.disabled = true;
         try {
           await api('/api/admin-purchases', {
@@ -411,6 +448,7 @@
           errorBox.hidden = false;
           const fields = { ...(err.fields || {}) };
           if (isMaterial() && fields.material_name) { fields.material_pick = fields.material_name; delete fields.material_name; }
+          if (isMaterial() && fields.supplier) { fields.supplier_pick = fields.supplier; delete fields.supplier; }
           (showFieldErrors(form, fields) || errorBox).focus?.();
           saveBtn.disabled = false;
         }
@@ -427,7 +465,7 @@
       window.LD.withBalance(field('payment_account', 'Paid from', accountSel, { wide: true }), accountSel),
       supplierPickField,
       field('note', 'Note', noteInput, { wide: true }),
-      stockHint,
+      stockHint, creditHint,
       h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));
     overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Admin purchase' },
       h('h2', {}, 'Admin purchase'), form));
