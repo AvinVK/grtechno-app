@@ -868,6 +868,32 @@ def test_a_credit_purchase_needs_no_balance_in_any_account(app, admin_client):
     assert _admin_purchase(admin_client, payment_account="Credit", amount="9000000").status_code == 201
 
 
+def test_a_supplier_is_matched_by_contact_number(app, admin_client):
+    """kohal, 2026-12-13: Admin purchase's "add supplier" - the same number is the same supplier, a different number is a new one."""
+    made = admin_client.post("/api/inventory/suppliers", json={"name": "Shree Traders", "phone": "+91 98765 43210"})
+    assert made.status_code == 201
+    admin_client.post("/api/inventory/suppliers", json={"name": "No Phone Co"})
+    match = lambda phone: admin_client.get("/api/inventory/suppliers/match", query_string={"phone": phone}).get_json()["supplier"]
+    assert match("9876543210")["name"] == "Shree Traders"                 # the +91 and the spaces make no difference
+    assert match("098765-43210")["name"] == "Shree Traders"
+    assert match("9876543211") is None                                    # one digit off is someone else
+    assert match("12345") is None and match("") is None                   # too short to be a number
+    assert admin_client.get("/api/inventory/suppliers/match").get_json()["supplier"] is None
+
+
+def test_a_new_material_from_the_purchase_form_is_added_with_the_add_material_fields(app, admin_client):
+    """The quick Add material sheet sends exactly the Add material form's own fields (name, unit, frequency, used in, notes), no purchase."""
+    from app.models import Material
+    res = admin_client.post("/api/inventory/materials", json={"name": "GI Bend 2 inch", "unit": "pcs", "frequency": "occasional",
+                                                                "used_in": ["Hydrant", "Sprinkler"], "notes": "elbows"})
+    assert res.status_code == 201
+    m = Material.query.filter_by(name="GI Bend 2 inch").one()
+    assert m.unit == "pcs" and m.frequency == "occasional" and float(m.stock_qty) == 0.0
+    # ... and a purchase of it then finds that material by name instead of creating a second one
+    assert _admin_purchase(admin_client, material_name="GI Bend 2 inch", unit="pcs").status_code == 201
+    assert Material.query.filter_by(name="GI Bend 2 inch").count() == 1 and float(Material.query.filter_by(name="GI Bend 2 inch").one().stock_qty) == 10.0
+
+
 def test_only_the_admin_can_use_admin_purchases(app, accounts_client, client):
     assert accounts_client.get("/api/admin-purchases").status_code == 403
     assert accounts_client.post("/api/admin-purchases", json={}).status_code == 403

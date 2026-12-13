@@ -354,6 +354,34 @@
     [amountInput, gstInput, qtyInput].forEach((el) => el.addEventListener('input', recalc));
     materialPick.addEventListener('change', () => { const it = materialPick.item; if (it && it.unit) unitInput.value = it.unit; });
 
+    // A material or supplier that is not on the list opens its own small Add form (kohal, 2026-12-13), then comes back here with the new one picked.
+    // Closing that form without adding empties the box again, so nothing half-new is left to be saved.
+    let askingMaterial = false;
+    const resolveNewMaterial = async () => {
+      const typed = materialPick.value;
+      if (askingMaterial || !typed || materialPick.item) return;
+      askingMaterial = true;
+      const res = await LD.quickAddMaterial({ name: typed, unit: unitInput.value, units: data.units || [] });
+      askingMaterial = false;
+      if (!res) { materialPick.reset(); return; }
+      const m = res.material || res.use;
+      materialPick.addItem({ value: m.name, label: m.name, unit: m.unit });
+      materialPick.choose(m.name);
+    };
+    let askingSupplier = false;
+    const resolveNewSupplier = async () => {
+      const typed = supplierPick.value;
+      if (askingSupplier || !typed || supplierPick.item) return;
+      askingSupplier = true;
+      const res = await LD.quickAddSupplier({ name: typed });
+      askingSupplier = false;
+      if (!res) { supplierPick.reset(); return; }
+      supplierPick.addItem(res.supplier.name);
+      supplierPick.choose(res.supplier.name);
+    };
+    materialPick.addEventListener('change', resolveNewMaterial);
+    supplierPick.addEventListener('change', resolveNewSupplier);
+
     const materialField = field('material_pick', 'Material', materialPick, { wide: true });
     // Live hint (kohal, 2026-11-14): a name typed in that looks like something already in stock.
     materialField.append(LD.similarMaterialHint(materialPick, { onUse: (m) => materialPick.choose(m.name) }));
@@ -399,13 +427,9 @@
         if (isMaterial() && materialPick.unresolved) pending.material_pick = 'Pick a material from the list, or tap + Add';
         if (isMaterial() && supplierPick.unresolved) pending.supplier_pick = 'Pick a supplier from the list, or tap + Add';
         if (Object.keys(pending).length) { (showFieldErrors(form, pending) || errorBox).focus?.(); return; }
-        // A new name that looks like something in stock - use that one, or go ahead with the new name.
-        if (isMaterial() && materialPick.value && !materialPick.item) {
-          const typed = materialPick.value;
-          const choice = await LD.checkSimilarMaterial(typed, { newLabel: `Add \u201c${typed}\u201d as a new material` });
-          if (!choice) return;
-          if (choice.use) materialPick.choose(choice.use.name);
-        }
+        // Still a new name here (the Add form was not finished): open it now - it also offers any similar material already in stock.
+        if (isMaterial() && materialPick.value && !materialPick.item) { await resolveNewMaterial(); if (!materialPick.item) return; }
+        if (isMaterial() && supplierPick.value && !supplierPick.item) { await resolveNewSupplier(); if (!supplierPick.item) return; }
         saveBtn.disabled = true;
         try {
           await api('/api/admin-purchases', {
