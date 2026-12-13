@@ -1277,6 +1277,8 @@ class CashPurchase(db.Model):
     gst_percent = db.Column(db.Numeric(5, 2), nullable=False, default=0, server_default="0")
     gst_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
     movement_id = db.Column(db.Integer, nullable=True)
+    # A material purchase: the store it is stocked into once approved (kohal, 2026-12-13). Empty for other expenses.
+    store_id = db.Column(db.Integer, db.ForeignKey("stores.id"), nullable=True)
     created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     status = db.Column(db.String(10), nullable=False, default="pending", server_default="pending")
@@ -1284,11 +1286,13 @@ class CashPurchase(db.Model):
     approved_at = db.Column(db.DateTime, nullable=True)
 
     account = db.relationship("CashAccount", back_populates="purchases")
+    store = db.relationship("Store")
     created_by = db.relationship("User", foreign_keys=[created_by_code])
     approved_by = db.relationship("User", foreign_keys=[approved_by_code])
 
     def to_dict(self) -> dict:
         return {
+            "store_id": self.store_id, "store_name": self.store.name if self.store else None,
             "id": self.id, "worker_id": self.account.worker_id, "worker_name": self.account.worker.name,
             "entry_date": self.entry_date.isoformat(), "material_name": self.material_name,
             "quantity": float(self.quantity) if self.quantity is not None else None, "unit": self.unit,
@@ -1329,13 +1333,17 @@ class AdminPurchase(db.Model):
     payment_account = db.Column(db.String(40), nullable=False)
     bill_filename = db.Column(db.String(80), nullable=True)
     movement_id = db.Column(db.Integer, nullable=True)
+    # A material purchase: the store it was stocked into (kohal, 2026-12-13). Empty for other expenses.
+    store_id = db.Column(db.Integer, db.ForeignKey("stores.id"), nullable=True)
     created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
     created_by = db.relationship("User")
+    store = db.relationship("Store")
 
     def to_dict(self) -> dict:
         return {
+            "store_id": self.store_id, "store_name": self.store.name if self.store else None,
             "id": self.id, "category": self.category, "expense_head": self.expense_head, "entry_date": self.entry_date.isoformat(),
             "material_name": self.material_name, "quantity": float(self.quantity) if self.quantity is not None else None,
             "unit": self.unit, "gst_percent": float(self.gst_percent), "gst_amount": float(self.gst_amount),
@@ -1344,6 +1352,28 @@ class AdminPurchase(db.Model):
             "bill_url": f"/uploads/admin_purchases/{self.bill_filename}" if self.bill_filename else None,
             "created_by_name": self.created_by.name if self.created_by else None,
         }
+
+
+# The store every older stock entry belongs to (kohal, 2026-12-13: "the current inventory is of nagpur store"). It is row 1 of `stores`,
+# put there by the migration (and by the test fixtures), so an entry that never named a store is simply a Nagpur one.
+DEFAULT_STORE_ID = 1
+
+
+class Store(db.Model):
+    """A place stock is kept (kohal, 2026-12-13: Nagpur store, Dhanbad store and a Virtual local store). Every stock-in, issue and return
+    names the store it moved in or out of (MaterialMovement.store_id), and how much of a material a store holds is worked out from
+    those entries - see app/inventory.py's store_quantities. A virtual store has no shelves: it is for material bought locally and
+    sent straight to a site."""
+
+    __tablename__ = "stores"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(60), nullable=False, unique=True)
+    is_virtual = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
+    sort_order = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "name": self.name, "is_virtual": self.is_virtual}
 
 
 class Material(db.Model):
@@ -1547,8 +1577,12 @@ class MaterialMovement(db.Model):
     # direct stock-in with no project involved at all (see the class docstring). Always False for a plain
     # stock-in purchase.
     requested = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
+    # Which store this moved in to / out of (kohal, 2026-12-13). Older entries are all the Nagpur store - see DEFAULT_STORE_ID.
+    store_id = db.Column(db.Integer, db.ForeignKey("stores.id"), nullable=False, default=DEFAULT_STORE_ID,
+                         server_default=str(DEFAULT_STORE_ID), index=True)
 
     material = db.relationship("Material", back_populates="movements")
+    store = db.relationship("Store")
     project = db.relationship("Project")
     supplier = db.relationship("Supplier")
     given_by = db.relationship("Worker")
@@ -1558,6 +1592,7 @@ class MaterialMovement(db.Model):
     def to_dict(self) -> dict:
         return {
             "id": self.id, "material_id": self.material_id, "kind": self.kind,
+            "store_id": self.store_id, "store_name": self.store.name if self.store else None,
             "quantity": float(self.quantity), "rate": float(self.rate), "amount": float(self.amount),
             "project_id": self.project_id, "project_title": self.project.title if self.project else None,
             "project_code": self.project.code if self.project else None,

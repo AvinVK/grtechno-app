@@ -136,7 +136,7 @@
     return h('div', { class: 'card me-row approval-row' },
       h('div', { class: 'approval-main' },
         h('strong', {}, `${r.material_code} · ${r.material_name}`),
-        h('span', { class: 'hint' }, `Stock in ${r.quantity} ${r.unit || ''}`.trim()),
+        h('span', { class: 'hint' }, `Stock in ${r.quantity} ${r.unit || ''}${r.store_name ? ` into ${r.store_name}` : ''}`.trim()),
         h('span', { class: 'hint' }, [r.requested_by ? `Requested by ${r.requested_by}` : null, r.note || null].filter(Boolean).join(' · '))),
       h('div', { class: 'approval-actions' },
         h('button', { class: 'btn small primary', type: 'button', onclick: () => act(r, 'approve') }, 'Approve'),
@@ -436,7 +436,7 @@
       h('span', { class: `chip ${STATUS_CLASS[e.status]}` }, STATUS_LABEL[e.status]),
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, e.material_name),
-        h('span', { class: 'row-sub' }, [e.category === 'material' ? (e.stocked ? 'Material \u00b7 in stock' : 'Material') : 'Other expenses', sub].join(' \u00b7 ')),
+        h('span', { class: 'row-sub' }, [e.category === 'material' ? (e.stocked ? 'Material \u00b7 in stock' : 'Material') : 'Other expenses', e.store_name, sub].filter(Boolean).join(' \u00b7 ')),
         h('span', { class: 'bill-links' }, billControl(e, onChanged))),
       h('span', { class: 'row-value' }, money(e.amount, cur)));
   }
@@ -474,6 +474,8 @@
     };
     [amountInput, gstInput, qtyInput].forEach((el) => el.addEventListener('input', recalc));
     const noteInput = h('textarea', { rows: 2, maxlength: 500 });
+    // A material purchase is stocked into one of the stores once approved (kohal, 2026-12-13).
+    const storeSel = LD.storeField(info.stores || [], '', { title: 'Into store' });
     const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
     const cancelBtn = h('button', { class: 'btn', type: 'button' }, 'Cancel');
     const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, 'Log purchase');
@@ -491,8 +493,10 @@
     const gstRow = h('div', { class: 'field-row' }, field('gst_percent', 'GST %', gstInput), field('total', 'Total', totalInput));
     const supplierPickField = field('supplier_pick', 'Supplier', supplierPick, { wide: true });
     const qtyRow = h('div', { class: 'field-row' }, field('quantity', 'Quantity', qtyInput), field('unit', 'Unit', unitInput));
+    const storeField = field('store_id', 'Into store', storeSel, { wide: true });
     const stockHint = h('p', { class: 'hint' }, 'A material purchase is added to Inventory stock once it is approved.');
     const syncCategory = () => {
+      storeField.hidden = !isMaterial();
       supplierPickField.hidden = !isMaterial();
       qtyRow.hidden = !isMaterial();
       stockHint.hidden = !isMaterial();
@@ -530,6 +534,7 @@
             method: 'POST', body: {
               category: categorySel.value, entry_date: dateInput.value, material_name: isMaterial() ? materialPick.value : nameInput.value,
               quantity: isMaterial() ? (qtyInput.value || null) : null, unit: isMaterial() ? unitInput.value : '', amount: isMaterial() ? LD.purchaseAmount(amountInput.value, qtyInput.value) : amountInput.value, gst_percent: isMaterial() ? (gstInput.value || '0') : '0', supplier: isMaterial() ? supplierPick.value : '', note: noteInput.value,
+              store_id: isMaterial() ? Number(storeSel.value) : null,
             },
           });
           toast('Purchase logged');
@@ -549,6 +554,7 @@
       field('category', 'Category', categorySel, { wide: true }),
       materialField, plainField,
       unitList,
+      storeField,
       qtyRow,
       h('div', { class: 'field-row' },
         costField,

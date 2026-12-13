@@ -229,7 +229,7 @@ def material_approvals():
         rows.append({
             "id": mv.id, "kind": mv.kind, "material_id": mv.material_id,
             "material_name": mv.material.name, "material_code": mv.material.code,
-            "quantity": float(mv.quantity), "unit": mv.material.unit,
+            "quantity": float(mv.quantity), "unit": mv.material.unit, "store_name": mv.store.name if mv.store else None,
             "project_id": mv.project_id, "project_title": mv.project.title if mv.project else None,
             "project_code": mv.project.code if mv.project else None,
             "requested_by": mv.created_by.name if mv.created_by else None,

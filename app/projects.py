@@ -932,9 +932,13 @@ def material_requests(project_id):
         returnable.append({"id": material.id, "code": material.code, "name": material.name,
                             "unit": material.unit, "returnable_qty": float(cap)})
     returnable.sort(key=lambda r: r["name"])
+    qty_map = inv.store_quantities()
     return jsonify(
         requests=[_material_request_dict(mv) for mv in pending],
-        materials=[{"id": m.id, "code": m.code, "name": m.name, "unit": m.unit, "stock_qty": float(m.stock_qty)}
+        # store_stock: what each store holds of it ({store id: quantity}), so the form can show and check the store picked (kohal, 2026-12-13).
+        stores=inv.stores_for_client(),
+        materials=[{"id": m.id, "code": m.code, "name": m.name, "unit": m.unit, "stock_qty": float(m.stock_qty),
+                    "store_stock": {str(sid): float(q) for sid, q in inv.stock_by_store(m, qty_map).items()}}
                    for m in Material.query.filter_by(is_active=True).order_by(Material.name)],
         returnable_materials=returnable,
         # Whether the signed-in person may ask for (or return) material on this project, and - for an adhoc
@@ -976,7 +980,9 @@ def request_material(project_id):
     f = Fields(payload)
     f.money("quantity", nullable=False)
     f.text("note", 200)
+    inv.store_field(payload, f)             # which store it comes from (an issue) or goes back to (a return) - kohal, 2026-12-13
     errors = f.errors
+    store_id = f.data.get("store_id")
 
     material = None
     raw_id = payload.get("material_id")
@@ -1010,10 +1016,11 @@ def request_material(project_id):
         errors["quantity"] = "Quantity can't be zero"
     elif qty < 0:
         errors["quantity"] = "Enter a quantity greater than 0"
-    elif kind == "out" and project.client.is_adhoc and material is not None and qty > material.stock_qty:
+    elif kind == "out" and project.client.is_adhoc and material is not None and store_id and qty > inv.stock_at(material, store_id):
         # An adhoc order can only ask for what is in stock (kohal, 2026-10-31: "if the quantity tried is not present
-        # in stock, it should throw error and not request").
-        errors["quantity"] = " ".join(f"Only {float(material.stock_qty):g} {material.unit or ''} in stock".split())
+        # in stock, it should throw error and not request") - in the store it is asked from.
+        held = inv.stock_at(material, store_id)
+        errors["quantity"] = " ".join(f"Only {float(held):g} {material.unit or ''} in stock{inv.at_store(store_id)}".split())
     elif kind == "in" and material is not None:
         # Unlike an issue - asking for more than what's in stock is fine there, that's the point of a
         # request someone else has to approve (kohal, 2026-10-17) - a return can't claim more than the
@@ -1027,7 +1034,7 @@ def request_material(project_id):
 
     rate = material.avg_rate
     movement = MaterialMovement(
-        material=material, kind=kind, quantity=qty, rate=rate, amount=qty * rate,
+        material=material, kind=kind, quantity=qty, rate=rate, amount=qty * rate, store_id=store_id,
         project_id=project.id, note=f.data.get("note", ""), entry_date=today_local(),
         created_by_code=g.user.code, requested=True,
         **inv._status_fields(False),

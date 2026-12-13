@@ -317,6 +317,15 @@ window.LD = (() => {
     return wrap;
   }
 
+  /* The store a stock movement is in or out of (kohal, 2026-12-13: Nagpur / Dhanbad / Virtual local) - one picker for every form that
+     touches material. `stores` is the server's list ([{id, name}]); `.value` is the chosen store's id (a string once picked). With no
+     `value` it starts on the first store, which is the Nagpur one. */
+  function storeField(stores, value, opts = {}) {
+    const first = stores && stores.length ? stores[0].id : '';
+    const start = value === undefined || value === null || value === '' ? first : value;
+    return selectField((stores || []).map((s) => ({ value: s.id, label: s.name })), start, { title: opts.title || 'Store', placeholder: 'Choose a store' });
+  }
+
   function selectField(items, value, opts = {}) {
     let list = items.map((i) => (typeof i === 'object' ? i : { value: i, label: i }));
     let current = value ?? '';
@@ -870,7 +879,7 @@ window.LD = (() => {
     PAY_APPS, payLink, openPayApp, payAppPicker,
     $, h, clear, api, toast, confirm: confirmBox, plural, purchaseBase, purchaseAmount, entryTime, withBalance, money, fmtShort, field, showFieldErrors, pincodeLookup,
     findSimilarMaterials, similarMaterialDialog, checkSimilarMaterial, similarMaterialHint,
-    pickList, selectField, searchField, searchAddField, categoryPicker, rolePicker, pickDate, dateField, pickTime, timeField, closeOnBack,
+    pickList, selectField, storeField, searchField, searchAddField, categoryPicker, rolePicker, pickDate, dateField, pickTime, timeField, closeOnBack,
   };
 })();
 

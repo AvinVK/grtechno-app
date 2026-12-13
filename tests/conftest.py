@@ -6,7 +6,7 @@ from app.auth import create_user
 from app.config import Config
 from app.extensions import db
 from app import reference_data as ref
-from app.models import Module, Role, RoleModule, SiteCategory
+from app.models import Module, Role, RoleModule, SiteCategory, Store
 
 PIN = "482915"
 
@@ -51,6 +51,8 @@ def seed_reference_data():
                                        write_access=(role, module) not in ref.READONLY_ROLE_MODULES))
     for i, name in enumerate(ref.SITE_CATEGORIES, start=1):
         db.session.add(SiteCategory(name=name, sort_order=i))
+    for i, (name, virtual) in enumerate(ref.STORES, start=1):
+        db.session.add(Store(id=i, name=name, is_virtual=virtual, sort_order=i))
     db.session.commit()
 
 

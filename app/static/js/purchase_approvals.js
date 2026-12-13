@@ -62,7 +62,7 @@
     return h('li', {}, h('div', { class: 'card me-row approval-row' },
       h('div', { class: 'approval-main' },
         h('strong', {}, `${r.worker_name} · ${r.material_name}`),
-        h('span', { class: 'hint' }, r.category === 'material' ? 'Material - will be added to Inventory stock on approval' : 'Other expenses'),
+        h('span', { class: 'hint' }, r.category === 'material' ? `Material - will be added to ${r.store_name || 'Inventory'} stock on approval` : 'Other expenses'),
         h('span', { class: 'hint' }, `${money(r.amount, cur)} · ${sub}`),
         r.bill_url ? h('a', { href: r.bill_url, target: '_blank', rel: 'noopener noreferrer', class: 'link-btn' }, 'View bill') : null),
       canDecide ? h('div', { class: 'approval-actions' },
@@ -305,7 +305,7 @@
     return h('li', { class: 'p-row' },
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, e.material_name),
-        h('span', { class: 'row-sub' }, [e.category === 'material' ? 'Material' : (e.expense_head || 'Other expenses'), sub].join(' · ')),
+        h('span', { class: 'row-sub' }, [e.category === 'material' ? 'Material' : (e.expense_head || 'Other expenses'), e.category === 'material' ? e.store_name : null, sub].filter(Boolean).join(' · ')),
         h('span', { class: 'bill-links' }, adminBill(e, onChanged))),
       h('span', { class: 'row-value' }, money(e.amount, cur)));
   }
@@ -323,6 +323,7 @@
     // Which kind of expense, for Other expenses (kohal, 2026-11-09).
     const headSel = selectField(data.expense_heads || [], '', { title: 'Expense type', placeholder: 'Choose the expense type' });
     const supplierPick = searchAddField(data.suppliers || [], '', { placeholder: 'Search or add a supplier' });
+    const storeSel = LD.storeField(data.stores || [], '', { title: 'Into store' });                 // kohal, 2026-12-13
     const qtyInput = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off' });
     const unitInput = h('input', { type: 'text', maxlength: 20, autocomplete: 'off', placeholder: 'e.g. bags, litres', list: 'admin-units' });
     const unitList = h('datalist', { id: 'admin-units' }, (data.units || []).map((n) => h('option', { value: n })));
@@ -356,6 +357,7 @@
     const headField = field('expense_head', 'Expense type', headSel, { wide: true });
     const supplierPickField = field('supplier_pick', 'Supplier', supplierPick, { wide: true });
     const qtyRow = h('div', { class: 'field-row' }, field('quantity', 'Quantity', qtyInput), field('unit', 'Unit', unitInput));
+    const storeField = field('store_id', 'Into store', storeSel, { wide: true });
     const stockHint = h('p', { class: 'hint' }, 'A material purchase goes straight into Inventory stock, and the amount shows as a debit on the account.');
     const costField = field('amount', 'Cost', amountInput);
     const gstRow = h('div', { class: 'field-row' }, field('gst_percent', 'GST %', gstInput), field('total', 'Total', totalInput));
@@ -364,6 +366,7 @@
       plainField.hidden = isMaterial();
       headField.hidden = categorySel.value !== 'other';
       supplierPickField.hidden = !isMaterial();
+      storeField.hidden = !isMaterial();
       qtyRow.hidden = !isMaterial();
       stockHint.hidden = !isMaterial();
       gstRow.hidden = !isMaterial();
@@ -397,7 +400,7 @@
               category: categorySel.value, expense_head: isMaterial() ? '' : headSel.value, payment_account: accountSel.value, entry_date: dateInput.value,
               material_name: isMaterial() ? materialPick.value : nameInput.value, quantity: isMaterial() ? (qtyInput.value || null) : null, unit: isMaterial() ? unitInput.value : '',
               amount: isMaterial() ? LD.purchaseAmount(amountInput.value, qtyInput.value) : amountInput.value, gst_percent: isMaterial() ? (gstInput.value || '0') : '0',
-              supplier: isMaterial() ? supplierPick.value : '', note: noteInput.value,
+              supplier: isMaterial() ? supplierPick.value : '', note: noteInput.value, store_id: isMaterial() ? Number(storeSel.value) : null,
             },
           });
           toast('Purchase saved');
@@ -417,6 +420,7 @@
       field('category', 'Category', categorySel, { wide: true }),
       headField,
       materialField, plainField, unitList,
+      storeField,
       qtyRow,
       h('div', { class: 'field-row' }, costField, field('entry_date', 'Date', dateInput)),
       gstRow,

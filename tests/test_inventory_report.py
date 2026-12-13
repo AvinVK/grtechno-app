@@ -191,9 +191,9 @@ def test_the_excel_has_a_sheet_for_each_report_for_the_dates_and_material_picked
     assert wb.sheetnames == ["Stock in", "Stock out", "Inventory status"]
     rows = lambda name: [[c.value for c in r] for r in wb[name].iter_rows(min_row=2)]       # noqa: E731
     stock_in = rows("Stock in")
-    assert [(r[0], r[1]) for r in stock_in] == [("2026-11-03", "Cement"), ("2026-11-03", "Pipe"), ("Total", None)] and stock_in[-1][8] == 790
+    assert [(r[0], r[1], r[2]) for r in stock_in] == [("2026-11-03", "Nagpur store", "Cement"), ("2026-11-03", "Nagpur store", "Pipe"), ("Total", None, None)] and stock_in[-1][9] == 790
     stock_out = rows("Stock out")
-    assert [(r[1], r[4], r[7], r[9]) for r in stock_out[:-1]] == [("Issued", "Cement", 4, 200), ("Issued", "Pipe", 5, 50)] and stock_out[-1][9] == 250
+    assert [(r[2], r[5], r[8], r[10]) for r in stock_out[:-1]] == [("Issued", "Cement", 4, 200), ("Issued", "Pipe", 5, 50)] and stock_out[-1][10] == 250
     status = rows("Inventory status")
     assert [(r[0], r[4]) for r in status[:-1]] == [("Cement", 6), ("Pipe", 15)] and status[-1][6] == 300 + 150
     only = load_workbook(io.BytesIO(admin_client.get("/api/reports/inventory", query_string={"from": "2026-11-01", "to": "2026-11-14", "material_id": cid}).data))
