@@ -26,7 +26,7 @@ from decimal import Decimal, InvalidOperation
 from flask import Blueprint, abort, g, jsonify, render_template, request
 
 from .accounts import spend_error
-from .constants import EXPENSE_HEADS, PAYMENT_ACCOUNTS
+from .constants import EXPENSE_HEADS, ON_CREDIT, PAYMENT_ACCOUNTS
 from .auth import PROJECT_MANAGER_ROLE_KEYS, can_manage_cash_purchases
 from .extensions import db
 from .fooding import FOODING_SOURCE, raise_auto_topup
@@ -595,7 +595,8 @@ def _stock_in_purchase(purchase, default_note):
     movement = MaterialMovement(
         material=material, kind="in", quantity=qty, rate=(cost / qty).quantize(Decimal("0.01")),
         amount=cost, gst_percent=purchase.gst_percent, gst_amount=purchase.gst_amount, total_cost=purchase.amount,
-        supplier=supplier, payment_mode="cash", store_id=purchase.store_id or DEFAULT_STORE_ID,
+        supplier=supplier, payment_mode="credit" if getattr(purchase, "payment_account", None) == ON_CREDIT else "cash",
+        store_id=purchase.store_id or DEFAULT_STORE_ID,
         note=(purchase.note or default_note)[:200], entry_date=purchase.entry_date,
         bill_filename=None, created_by_code=purchase.created_by_code, status="approved",
         approved_by_code=g.user.code, approved_at=utcnow(),
@@ -644,7 +645,7 @@ def list_admin_purchases():
         units=[u.name for u in MaterialUnit.query.order_by(MaterialUnit.name)],
         expense_heads=EXPENSE_HEADS,
         stores=stores_for_client(),
-        payment_accounts=list(PAYMENT_ACCOUNTS),
+        payment_accounts=list(PAYMENT_ACCOUNTS), credit_option=ON_CREDIT,
         currency=settings_for_client()["currency"],
     )
 
@@ -656,9 +657,16 @@ def add_admin_purchase():
     payload = _payload()
     f, errors = _purchase_fields(payload, require_head=True)
     account = payload.get("payment_account")
-    if account not in PAYMENT_ACCOUNTS:
+    on_credit = account == ON_CREDIT
+    if on_credit:
+        # Bought on credit: owed to the supplier, so a material purchase with a supplier - and no account is debited or checked for balance.
+        if f.data.get("category") != "material":
+            errors["payment_account"] = "Credit is only for a material purchase"
+        elif not f.data.get("supplier"):
+            errors["supplier"] = "Pick the supplier this credit purchase is with"
+    elif account not in PAYMENT_ACCOUNTS:
         errors["payment_account"] = "Choose the account it was paid from"
-    if not errors and (short := spend_error(account, f.data["amount"], f.data.get("entry_date"))):
+    if not errors and not on_credit and (short := spend_error(account, f.data["amount"], f.data.get("entry_date"))):
         errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422

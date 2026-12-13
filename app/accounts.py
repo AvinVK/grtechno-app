@@ -28,7 +28,7 @@ from decimal import Decimal
 from flask import Blueprint, abort, current_app, g, jsonify, render_template, request
 from sqlalchemy import true
 
-from .constants import PAYMENT_ACCOUNTS
+from .constants import ON_CREDIT, PAYMENT_ACCOUNTS
 from .extensions import db
 from .models import (
     AccountOpening, AccountTransfer, Activity, AdminPurchase, CashPurchase, CommissionPayment, CashTopup, PetrolPayout, SalaryAdvance, SupplierPayment, FoodingEntry, Lead, MaterialMovement, PetrolEntry, Project, ProjectPayment, User, WorkerPayment, settings_for_client,
@@ -178,7 +178,8 @@ def _all_rows(account):
                          requested_by=m.created_by.name if m.created_by else None, approved_by=_name(m.approved_by_code), account=m.payment_account,
                          at=m.approved_at or m.created_at))
 
-    for p in AdminPurchase.query.filter(on(AdminPurchase.payment_account)).all():
+    # A purchase bought on credit has paid nothing out of any account yet - the supplier payment that settles it is the debit.
+    for p in AdminPurchase.query.filter(on(AdminPurchase.payment_account), AdminPurchase.payment_account != ON_CREDIT).all():
         rows.append(_row("debit", p.entry_date, p.amount, "Material purchase" if p.category == "material" else (p.expense_head or "Other expense"),
                          p.supplier, p.material_name, requested_by=p.created_by.name if p.created_by else None, account=p.payment_account,
                          at=p.created_at))

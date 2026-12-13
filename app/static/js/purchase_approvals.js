@@ -318,6 +318,10 @@
     const categorySel = selectField([{ value: 'material', label: 'Material' }, { value: 'other', label: 'Other expenses' }], '',
       { title: 'Category', placeholder: 'Choose a category' });
     const accountSel = selectField(data.payment_accounts.map((a) => ({ value: a, label: a })), '', { title: 'Paid from', placeholder: 'Choose an account' });
+    // A material purchase can also be bought on Credit (kohal, 2026-12-13): no account is debited, the amount is owed to the supplier.
+    const creditValue = data.credit_option || 'Credit';
+    const accountItems = data.payment_accounts.map((a) => ({ value: a, label: a }));
+    const creditItems = [...accountItems, { value: creditValue, label: 'Credit (pay the supplier later)' }];
     const materialPick = searchAddField((data.materials || []).map((m) => ({ value: m.name, label: m.name, unit: m.unit })), '', { placeholder: 'Search or add a material' });
     const nameInput = h('input', { type: 'text', maxlength: 120, autocomplete: 'off' });
     // Which kind of expense, for Other expenses (kohal, 2026-11-09).
@@ -359,6 +363,14 @@
     const qtyRow = h('div', { class: 'field-row' }, field('quantity', 'Quantity', qtyInput), field('unit', 'Unit', unitInput));
     const storeField = field('store_id', 'Into store', storeSel, { wide: true });
     const stockHint = h('p', { class: 'hint' }, 'A material purchase goes straight into Inventory stock, and the amount shows as a debit on the account.');
+    const creditHint = h('p', { class: 'hint' }, 'On credit: no account is debited now. The amount is added to what you owe this supplier (see Suppliers) until you pay it.');
+    const syncPaidFrom = () => {
+      const onCredit = isMaterial() && accountSel.value === creditValue;
+      accountSel.setOptions(isMaterial() ? creditItems : accountItems);
+      if (!isMaterial() && accountSel.value === creditValue) accountSel.value = '';
+      stockHint.hidden = !isMaterial() || onCredit;
+      creditHint.hidden = !onCredit;
+    };
     const costField = field('amount', 'Cost', amountInput);
     const gstRow = h('div', { class: 'field-row' }, field('gst_percent', 'GST %', gstInput), field('total', 'Total', totalInput));
     const syncCategory = () => {
@@ -368,13 +380,14 @@
       supplierPickField.hidden = !isMaterial();
       storeField.hidden = !isMaterial();
       qtyRow.hidden = !isMaterial();
-      stockHint.hidden = !isMaterial();
       gstRow.hidden = !isMaterial();
       costField.querySelector('label').textContent = isMaterial() ? 'Cost per unit (before GST)' : 'Cost';
       if (!isMaterial()) gstInput.value = '';
+      syncPaidFrom();
       recalc();
     };
     categorySel.addEventListener('change', syncCategory);
+    accountSel.addEventListener('change', syncPaidFrom);
     syncCategory();
 
     const form = h('form', { novalidate: true, class: 'amount-sheet-form',
@@ -411,6 +424,7 @@
           errorBox.hidden = false;
           const fields = { ...(err.fields || {}) };
           if (isMaterial() && fields.material_name) { fields.material_pick = fields.material_name; delete fields.material_name; }
+          if (isMaterial() && fields.supplier) { fields.supplier_pick = fields.supplier; delete fields.supplier; }
           (showFieldErrors(form, fields) || errorBox).focus?.();
           saveBtn.disabled = false;
         }
@@ -427,7 +441,7 @@
       window.LD.withBalance(field('payment_account', 'Paid from', accountSel, { wide: true }), accountSel),
       supplierPickField,
       field('note', 'Note', noteInput, { wide: true }),
-      stockHint,
+      stockHint, creditHint,
       h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));
     overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Admin purchase' },
       h('h2', {}, 'Admin purchase'), form));

@@ -823,6 +823,51 @@ def test_an_admin_purchase_needs_an_account_and_a_category(app, admin_client):
     assert res.status_code == 422 and "payment_account" in res.get_json()["fields"]
 
 
+def test_an_admin_material_purchase_on_credit_is_owed_to_the_supplier(app, admin_client):
+    """kohal, 2026-12-13: Paid from can be Credit - no account is debited, the amount (GST included) shows beside the supplier."""
+    from app.models import Material, MaterialMovement
+    res = _admin_purchase(admin_client, payment_account="Credit")
+    entry = res.get_json()["entry"]
+    assert res.status_code == 201 and entry["payment_account"] == "Credit" and entry["stocked"] is True
+    assert float(Material.query.filter_by(name="Cement").one().stock_qty) == 10.0                  # still stocked at once
+    mv = MaterialMovement.query.one()
+    assert mv.payment_mode == "credit" and mv.supplier.name == "Shree Traders" and float(mv.total_cost) == 1180.0
+
+    listing = admin_client.get("/api/inventory/suppliers/credit").get_json()
+    row = next(s for s in listing["suppliers"] if s["name"] == "Shree Traders")
+    assert row["credit"] == 1180.0 and listing["total"] == 1180.0
+    detail = admin_client.get(f"/api/inventory/suppliers/{row['id']}/credit").get_json()
+    assert detail["credit"] == 1180.0 and detail["entries"][0]["total_cost"] == 1180.0
+
+
+def test_a_credit_purchase_debits_no_account_and_the_payment_that_settles_it_does(app, admin_client):
+    from app.accounts import all_rows
+    _admin_purchase(admin_client, payment_account="Credit")
+    assert not [r for r in all_rows() if r["kind"] == "debit"]                       # nothing paid out yet - not in Transactions either
+    for name in ("GR BB", "CASH"):
+        assert admin_client.get("/api/accounts/detail", query_string={"name": name}).get_json()["entries"] == []
+    sid = admin_client.get("/api/inventory/suppliers/credit").get_json()["suppliers"][0]["id"]
+    pay = admin_client.post(f"/api/inventory/suppliers/{sid}/payments", json={"amount": "500", "payment_account": "GR BB", "mode": "Cash"})
+    assert pay.status_code in (200, 201)
+    assert admin_client.get("/api/inventory/suppliers/credit").get_json()["suppliers"][0]["credit"] == 680.0
+    debits = [(r["reason"], r["amount"]) for r in all_rows() if r["kind"] == "debit"]
+    assert debits == [("Supplier payment", 500.0)]
+
+
+def test_credit_is_for_a_material_purchase_with_a_supplier(app, admin_client):
+    res = _admin_purchase(admin_client, payment_account="Credit", supplier="")
+    assert res.status_code == 422 and "supplier" in res.get_json()["fields"]
+    res = admin_client.post("/api/admin-purchases", json={"category": "other", "expense_head": "Office expenses", "material_name": "Fuel", "amount": "300", "payment_account": "Credit"})
+    assert res.status_code == 422 and "payment_account" in res.get_json()["fields"]
+    from app.models import MaterialMovement
+    assert MaterialMovement.query.count() == 0
+
+
+def test_a_credit_purchase_needs_no_balance_in_any_account(app, admin_client):
+    # Paying from an empty account is refused; on credit nothing leaves one, so a large purchase still goes through.
+    assert _admin_purchase(admin_client, payment_account="Credit", amount="9000000").status_code == 201
+
+
 def test_only_the_admin_can_use_admin_purchases(app, accounts_client, client):
     assert accounts_client.get("/api/admin-purchases").status_code == 403
     assert accounts_client.post("/api/admin-purchases", json={}).status_code == 403
@@ -919,9 +964,9 @@ def test_a_material_with_broken_stock_history_gets_a_clear_message_not_a_server_
     res = admin_client.post(f"/api/cash-purchases/{eid}/approve")
     assert res.status_code == 422
     assert "PO Red Paint" in res.get_json()["error"] and "2026-11-01" in res.get_json()["error"]
-    assert db.session.get(CashPurchase, eid).status == "pending" and MaterialMovement.query.count() == 1
-
-
+    assert db.session.get(CashPurchase, eid).status == "pending" and MaterialMovement.query.count() == 1
+
+
 def test_bank_emi_and_self_expenses_are_kinds_of_expense(app, admin_client):
     """kohal, 2026-11-25: "in admin purchase > other expenses > expense type add Bank emi and self expenses as well"."""
     heads = admin_client.get("/api/admin-purchases").get_json()["expense_heads"]
@@ -933,28 +978,28 @@ def test_bank_emi_and_self_expenses_are_kinds_of_expense(app, admin_client):
     assert sorted((r["reason"], r["amount"]) for r in rows) == [("Bank EMI", 15000.0), ("Self expenses", 800.0)]
 
 
-def test_the_admin_purchase_says_which_kind_of_expense(app, admin_client):
-    """kohal, 2026-11-09: "only in the admin purchase, these categories should be visible" - required there for Other expenses,
-    not asked of an employee's own logged purchase."""
-    base = {"category": "other", "material_name": "Bus fare", "amount": "120", "payment_account": "CASH"}
-    assert "Chandrapur office expenses" in admin_client.get("/api/admin-purchases").get_json()["expense_heads"]
-    res = admin_client.post("/api/admin-purchases", json=base)
-    assert res.status_code == 422 and "expense_head" in res.get_json()["fields"]
-    res = admin_client.post("/api/admin-purchases", json={**base, "expense_head": "Bribes"})
-    assert res.status_code == 422 and "expense_head" in res.get_json()["fields"]
-    res = admin_client.post("/api/admin-purchases", json={**base, "expense_head": "Travelling expenses"})
-    assert res.status_code == 201 and res.get_json()["entry"]["expense_head"] == "Travelling expenses"
-    rows = admin_client.get("/api/accounts/detail", query_string={"name": "CASH"}).get_json()["entries"]
-    assert [(r["reason"], r["amount"]) for r in rows] == [("Travelling expenses", 120.0)]
-    # a material purchase needs none
-    res = admin_client.post("/api/admin-purchases", json={"category": "material", "material_name": "Cement", "quantity": "2", "unit": "bags",
-                                                         "amount": "800", "payment_account": "CASH", "expense_head": "Travelling expenses"})
-    assert res.status_code == 201 and res.get_json()["entry"]["expense_head"] == ""
-
-
-def test_an_employees_logged_purchase_has_no_expense_type(app, admin_client):
-    who, wid = worker_user(app)
-    admin_client.post(f"/api/cash-purchases/{wid}/give", json={"amount": "2000", "payment_mode": "CASH"})
-    assert "expense_heads" not in who.get("/api/cash-purchases/me").get_json()
-    res = who.post("/api/cash-purchases/me", json={"category": "other", "material_name": "Bus fare", "amount": "120"})
-    assert res.status_code == 201 and "expense_head" not in res.get_json()["entry"]
+def test_the_admin_purchase_says_which_kind_of_expense(app, admin_client):
+    """kohal, 2026-11-09: "only in the admin purchase, these categories should be visible" - required there for Other expenses,
+    not asked of an employee's own logged purchase."""
+    base = {"category": "other", "material_name": "Bus fare", "amount": "120", "payment_account": "CASH"}
+    assert "Chandrapur office expenses" in admin_client.get("/api/admin-purchases").get_json()["expense_heads"]
+    res = admin_client.post("/api/admin-purchases", json=base)
+    assert res.status_code == 422 and "expense_head" in res.get_json()["fields"]
+    res = admin_client.post("/api/admin-purchases", json={**base, "expense_head": "Bribes"})
+    assert res.status_code == 422 and "expense_head" in res.get_json()["fields"]
+    res = admin_client.post("/api/admin-purchases", json={**base, "expense_head": "Travelling expenses"})
+    assert res.status_code == 201 and res.get_json()["entry"]["expense_head"] == "Travelling expenses"
+    rows = admin_client.get("/api/accounts/detail", query_string={"name": "CASH"}).get_json()["entries"]
+    assert [(r["reason"], r["amount"]) for r in rows] == [("Travelling expenses", 120.0)]
+    # a material purchase needs none
+    res = admin_client.post("/api/admin-purchases", json={"category": "material", "material_name": "Cement", "quantity": "2", "unit": "bags",
+                                                         "amount": "800", "payment_account": "CASH", "expense_head": "Travelling expenses"})
+    assert res.status_code == 201 and res.get_json()["entry"]["expense_head"] == ""
+
+
+def test_an_employees_logged_purchase_has_no_expense_type(app, admin_client):
+    who, wid = worker_user(app)
+    admin_client.post(f"/api/cash-purchases/{wid}/give", json={"amount": "2000", "payment_mode": "CASH"})
+    assert "expense_heads" not in who.get("/api/cash-purchases/me").get_json()
+    res = who.post("/api/cash-purchases/me", json={"category": "other", "material_name": "Bus fare", "amount": "120"})
+    assert res.status_code == 201 and "expense_head" not in res.get_json()["entry"]
