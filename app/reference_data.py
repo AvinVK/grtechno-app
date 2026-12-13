@@ -85,6 +85,10 @@ NAV_HIDDEN_MODULES = {"users", "workforce"}
 # around for whenever a module needs to start admin-only again before its own roles are worked out.
 ADMIN_ONLY_MODULES = set()
 
+# The places stock is kept (kohal, 2026-12-13) - id 1 is the Nagpur store, where everything in Inventory before this was (models.DEFAULT_STORE_ID).
+# name, is_virtual. The migration that adds them (b4e8c1a7d352) carries its own copy, as migrations do.
+STORES = [("Nagpur store", False), ("Dhanbad store", False), ("Virtual local store", True)]
+
 SITE_CATEGORIES = [
     "Hospital", "Nursing home", "Residential apartment", "Commercial complex",
     "School", "Educational institute", "Plant", "Industry", "Residential", "Commercial", "Multi dwelling unit",

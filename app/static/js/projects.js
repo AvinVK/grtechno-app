@@ -646,6 +646,7 @@
           const [fresh, stock] = await Promise.all([api(`/api/projects/${P.id}`), api(`/api/projects/${P.id}/material-requests`)]);
           const todo = fresh.adhoc.materials.filter((m) => m.to_request > 0).map((m) => ({ fe_type: m.name, qty: m.to_request }));
           if (!todo.length) { reload(); return; }
+          materialStores = stock.stores || materialStores;
           openRequestOrderMaterial(P.id, stock.materials, reload, todo);
           saveBtn.disabled = false;
         } catch (err) {
@@ -1891,12 +1892,17 @@
      should be an approval needed from either the site supervisor who has currently checked in on that site
      or project manager"). A separate call from the project's own detail fetch, since it needs its own
      reload after requesting/approving/rejecting without re-fetching the whole project. */
+  // The stores material can come from (or go back to) - Nagpur, Dhanbad, Virtual local (kohal, 2026-12-13) - as the server last sent them
+  // with a project's material requests; every form below that asks for or returns material picks one.
+  let materialStores = [];
+
   async function loadMaterialRequests(projectId) {
     const box = $('#material-requests-box');
     if (!box) return;                      // navigated away already
     let data;
     try { data = await api(`/api/projects/${projectId}/material-requests`); }
     catch (err) { clear(box).append(h('p', { class: 'hint' }, err.message)); return; }
+    materialStores = data.stores || materialStores;
     renderMaterialRequestsBox(projectId, data);
   }
 
@@ -1917,7 +1923,7 @@
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, `${r.material_code} · ${r.material_name}`),
         h('span', { class: 'row-sub' },
-          [`${r.quantity} ${r.unit || ''}`.trim(), r.note || null, r.created_by_name ? `Requested by ${r.created_by_name}` : null]
+          [`${r.quantity} ${r.unit || ''}`.trim(), r.store_name ? `${r.kind === 'in' ? 'Back into' : 'From'} ${r.store_name}` : null, r.note || null, r.created_by_name ? `Requested by ${r.created_by_name}` : null]
             .filter(Boolean).join(' · ')))));
     const returnable = data.returnable_materials || [];
     clear(box).append(
@@ -1964,6 +1970,18 @@
     const materialSel = materialSearchField(materials, '');
     const qtyInput = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Quantity' });
     const noteInput = h('input', { type: 'text', maxlength: 200, autocomplete: 'off' });
+    // Which store it should come from (kohal, 2026-12-13) - and what that store holds of the material picked.
+    const storeSel = LD.storeField(materialStores, '', { title: 'Request from store' });
+    const stockHint = h('p', { class: 'hint' });
+    const showStock = () => {
+      const m = materials.find((x) => String(x.id) === String(materialSel.value));
+      const held = m ? ((m.store_stock || {})[storeSel.value] || 0) : null;
+      const store = (materialStores.find((s) => String(s.id) === String(storeSel.value)) || {}).name || 'this store';
+      stockHint.textContent = m ? `${held} ${m.unit || ''} in ${store}`.trim() : '';
+    };
+    storeSel.addEventListener('change', showStock);
+    materialSel.addEventListener('input', showStock);
+    materialSel.addEventListener('change', showStock);
     const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
     const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, 'Send request');
     const form = h('form', { novalidate: true, class: 'project-form',
@@ -1987,7 +2005,7 @@
           const res = await api(`/api/projects/${projectId}/material-requests`, {
             method: 'POST', body: {
               material_id: materialId, material_name: materialId ? '' : typed,
-              quantity: qtyInput.value, note: noteInput.value,
+              quantity: qtyInput.value, note: noteInput.value, store_id: Number(storeSel.value),
             },
           });
           toast(res.request.status === 'approved' ? 'Material issued' : 'Request sent for approval');
@@ -2007,6 +2025,8 @@
         f.append(LD.similarMaterialHint(materialSel, { isPicked: () => !!materialSel.value, onUse: (m) => { materialSel.value = String(m.id); } }));
         return f;
       })(),
+      field('store_id', 'Store', storeSel, { wide: true }),
+      stockHint,
       field('quantity', 'Quantity', qtyInput),
       field('note', 'Note', noteInput, { wide: true }),
       h('div', { class: 'confirm-actions' },
@@ -2030,12 +2050,20 @@
       const tick = h('input', { type: 'checkbox', checked: true, 'aria-label': `Request ${i.fe_type}` });
       const qty = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: String(i.qty), 'aria-label': `Quantity of ${i.fe_type}` });
       const err = h('p', { class: 'err', role: 'alert' });
+      const stockText = h('span', { class: 'hint' });
       const node = h('div', { class: 'order-material-row' },
-        h('label', { class: 'check-row order-material-name' }, tick, h('span', {}, i.fe_type),
-          h('span', { class: 'hint' }, stocked ? `${stocked.stock_qty} ${stocked.unit || ''} in stock`.trim() : 'Not in stock')),
+        h('label', { class: 'check-row order-material-name' }, tick, h('span', {}, i.fe_type), stockText),
         h('div', { class: 'field' }, h('label', {}, 'Quantity'), qty, err));
-      return { item: i, stocked, tick, qty, err, node };
+      return { item: i, stocked, tick, qty, err, node, stockText };
     });
+    // The store the order's material comes from (kohal, 2026-12-13) - each item shows what that store holds.
+    const storeSel = LD.storeField(materialStores, '', { title: 'Request from store' });
+    const showStock = () => rows.forEach((r) => {
+      const held = r.stocked ? ((r.stocked.store_stock || {})[storeSel.value] || 0) : 0;
+      r.stockText.textContent = r.stocked && held > 0 ? `${held} ${r.stocked.unit || ''} in stock`.trim() : 'Not in stock';
+    });
+    storeSel.addEventListener('change', showStock);
+    showStock();
     const noteInput = h('input', { type: 'text', maxlength: 200, autocomplete: 'off' });
     const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
     const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, 'Send request');
@@ -2054,7 +2082,7 @@
               await api(`/api/projects/${projectId}/material-requests`, {
                 method: 'POST', body: {
                   ...(r.stocked ? { material_id: r.stocked.id } : { material_name: r.item.fe_type }),
-                  quantity: r.qty.value, note: noteInput.value,
+                  quantity: r.qty.value, note: noteInput.value, store_id: Number(storeSel.value),
                 },
               });
               sent += 1;
@@ -2078,6 +2106,7 @@
         }
       } },
       errorBox,
+      field('store_id', 'Store', storeSel, { wide: true }),
       h('p', { class: 'hint' }, 'The items on this order. Untick any you do not need.'),
       ...rows.map((r) => r.node),
       field('note', 'Note', noteInput, { wide: true }),
@@ -2096,6 +2125,7 @@
   // capped at how much - same `kind: "in"` request Inventory's own Material requests tab then has to accept.
   function openReturnMaterial(projectId, returnable, reload) {
     const materialSel = returnableMaterialSearchField(returnable, '');
+    const storeSel = LD.storeField(materialStores, '', { title: 'Return to store' });          // which store it goes back into (kohal, 2026-12-13)
     const qtyInput = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Quantity' });
     const noteInput = h('input', { type: 'text', maxlength: 200, autocomplete: 'off' });
     const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
@@ -2108,7 +2138,7 @@
         saveBtn.disabled = true;
         try {
           const res = await api(`/api/projects/${projectId}/material-requests`, {
-            method: 'POST', body: { material_id: materialSel.value, quantity: qtyInput.value, note: noteInput.value, kind: 'in' },
+            method: 'POST', body: { material_id: materialSel.value, quantity: qtyInput.value, note: noteInput.value, kind: 'in', store_id: Number(storeSel.value) },
           });
           toast(res.request.status === 'approved' ? 'Material returned to stock' : 'Return sent for approval');
           overlay.remove();
@@ -2122,6 +2152,7 @@
       } },
       errorBox,
       field('material_id', 'Material', materialSel, { wide: true }),
+      field('store_id', 'Return to store', storeSel, { wide: true }),
       field('quantity', 'Quantity', qtyInput),
       field('note', 'Note', noteInput, { wide: true }),
       h('div', { class: 'confirm-actions' },

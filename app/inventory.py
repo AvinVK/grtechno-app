@@ -7,6 +7,11 @@ entries - never edited directly, so the two always add up:
     and avg_rate becomes the weighted average of what was already in stock and what just came in.
   - issue (material used on a project): quantity only - it draws down stock_qty at the average rate
     already on the row, so the project's cost reflects what the stock actually cost, not a guess.
+
+Stores (kohal, 2026-12-13: Nagpur store, Dhanbad store, Virtual local store): every movement says which store it moved in to or out of.
+Each store keeps its own quantity and average cost, and an issue draws down at its own store's average and can never take more than
+that store holds (_replay). stock_qty / avg_rate on the Material are the totals across stores - the quantity added up, the average
+cost weighted by what each store holds. How much each store holds is worked out from the approved entries (store_state), not stored.
 """
 
 import json
@@ -23,7 +28,7 @@ from .modules import check_module
 from .accounts import spend_error
 from .constants import PAYMENT_ACCOUNTS
 from .models import (
-    Material, MaterialMovement, MaterialUnit, Project, Supplier, SupplierPayment, Worker, settings_for_client, utcnow,
+    DEFAULT_STORE_ID, Material, MaterialMovement, MaterialUnit, Project, Store, Supplier, SupplierPayment, Worker, settings_for_client, utcnow,
 )
 from .timeutil import to_local, today_local
 from .uploads import DOCUMENT_TYPES, UploadError, delete_upload, save_upload
@@ -63,6 +68,126 @@ def _movement_or_404(material: Material, movement_id: int) -> MaterialMovement:
     if movement is None:
         abort(404)
     return movement
+
+
+def stores_for_client() -> list:
+    return [s.to_dict() for s in Store.query.order_by(Store.sort_order, Store.id).all()]
+
+
+def store_name(store_id) -> str:
+    store = db.session.get(Store, store_id) if store_id else None
+    return store.name if store else ""
+
+
+def at_store(store_id) -> str:
+    """" at Dhanbad store" for any store but the default one - the older wording ("Only 5 in stock") stays as it was for Nagpur."""
+    return "" if store_id in (None, DEFAULT_STORE_ID) else f" at {store_name(store_id)}"
+
+
+def store_field(payload, f, *, default=DEFAULT_STORE_ID):
+    """The store a movement is in or out of, from `store_id` in the request (kohal, 2026-12-13). Left out, it is the default store when
+    `default` is given (a new entry from an older client) - or untouched when `default` is None (an edit that doesn't mention it)."""
+    raw = payload.get("store_id")
+    if raw in (None, ""):
+        if default is not None:
+            f.data["store_id"] = default
+        return
+    store = db.session.get(Store, int(raw)) if str(raw).isdigit() else None
+    if store is None:
+        f.errors["store_id"] = "Pick a store"
+    else:
+        f.data["store_id"] = store.id
+
+
+def _approved_in_order(material_id=None):
+    """Every approved movement (one material's, or all), in the order stock really moved - see _recompute_material for why."""
+    q = MaterialMovement.query.filter_by(status="approved")
+    if material_id is not None:
+        q = q.filter_by(material_id=material_id)
+    return q.order_by(MaterialMovement.entry_date, MaterialMovement.approved_at, MaterialMovement.id).all()
+
+
+def _replay(movements, *, apply=False):
+    """Walk approved movements in order, keeping each store's own quantity and average cost - a stock-in blends its rate into that
+    store's average, an issue draws down at that store's average. Returns {store_id: [quantity, average cost]}, and the material's
+    totals (quantity, weighted average cost). With apply=True each issue is stamped with the rate and amount it drew down at, and one
+    that takes more than its store holds raises _NegativeStock; otherwise that is just clamped (it is only being looked at)."""
+    stores = {}
+    last_avg = Decimal("0")
+    for mv in movements:
+        qty, avg = stores.setdefault(mv.store_id, [Decimal("0"), Decimal("0")])
+        if mv.kind == "in":
+            new_qty = qty + mv.quantity
+            if new_qty > 0:
+                avg = (((qty * avg) + (mv.quantity * mv.rate)) / new_qty).quantize(Decimal("0.01"))
+            stores[mv.store_id] = [new_qty, avg]
+        else:
+            if mv.quantity > qty:
+                if apply:
+                    raise _NegativeStock(mv)
+                stores[mv.store_id] = [Decimal("0"), avg]
+                last_avg = avg
+                continue
+            if apply:
+                mv.rate = avg
+                mv.amount = (mv.quantity * avg).quantize(Decimal("0.01"))
+            stores[mv.store_id] = [qty - mv.quantity, avg]
+        last_avg = stores[mv.store_id][1]
+    total = sum((q for q, _ in stores.values()), Decimal("0"))
+    # With nothing in stock anywhere the average stays what it last was, as it always has.
+    weighted = (sum((q * a for q, a in stores.values()), Decimal("0")) / total).quantize(Decimal("0.01")) if total > 0 else last_avg
+    return stores, total, weighted
+
+
+def store_state(material_id=None) -> dict:
+    """{material_id: {store_id: (quantity, average cost)}} for what each store holds, from the approved entries."""
+    by_material = {}
+    for mv in _approved_in_order(material_id):
+        by_material.setdefault(mv.material_id, []).append(mv)
+    return {mid: {sid: (qty, avg) for sid, (qty, avg) in _replay(moves)[0].items()} for mid, moves in by_material.items()}
+
+
+def store_quantities(material_id=None) -> dict:
+    """{material_id: {store_id: quantity}} - what each store holds."""
+    return {mid: {sid: qty for sid, (qty, _) in held.items()} for mid, held in store_state(material_id).items()}
+
+
+def stock_by_store(material, qty_map=None) -> dict:
+    """{store_id: quantity} for one material. A material with no approved entry at all but a stock figure (set directly, not through an
+    entry) is counted as the default store's."""
+    held = (qty_map if qty_map is not None else store_quantities(material.id)).get(material.id)
+    if not held and material.stock_qty:
+        return {DEFAULT_STORE_ID: material.stock_qty}
+    return dict(held or {})
+
+
+def stock_at(material, store_id, qty_map=None) -> Decimal:
+    """How much of this material one store holds."""
+    return stock_by_store(material, qty_map).get(store_id or DEFAULT_STORE_ID, Decimal("0"))
+
+
+def _material_dict(material, store_id=None, qty_map=None, state=None) -> dict:
+    """Material.to_dict plus where the stock is: `store_stock` ({store id: quantity}). With a store picked, stock_qty / stock_value /
+    pending_requested_qty are that store's own (the total across stores stays in `total_qty`)."""
+    d = material.to_dict()
+    if state is None:
+        state = store_state(material.id)
+    if qty_map is None:
+        qty_map = {mid: {sid: qty for sid, (qty, _) in held.items()} for mid, held in state.items()}
+    held = stock_by_store(material, qty_map)
+    d["store_stock"] = {str(sid): float(q) for sid, q in held.items()}
+    d["total_qty"] = d["stock_qty"]
+    stores = state.get(material.id)
+    if stores and not store_id:             # worth what each store's stock cost it - not the rounded blended average times the total
+        d["stock_value"] = float(sum((q * a for q, a in stores.values()), Decimal("0")).quantize(Decimal("0.01")))
+    if store_id:
+        qty = held.get(store_id, Decimal("0"))
+        avg = (stores or {}).get(store_id, (qty, material.avg_rate))[1]          # this store's own average cost
+        d["stock_qty"] = float(qty)
+        d["stock_value"] = float((qty * avg).quantize(Decimal("0.01")))
+        d["pending_requested_qty"] = float(sum((mv.quantity for mv in material.movements
+                                                if mv.kind == "out" and mv.status == "pending" and mv.store_id == store_id), start=Decimal("0")))
+    return d
 
 
 def _used_in_list(payload, f):
@@ -108,7 +233,7 @@ def _material_fields(payload, required=False):
     return f
 
 
-def _supply_fields(payload, *, require_quantity, require_supplier=False, keep_payment=False):
+def _supply_fields(payload, *, require_quantity, require_supplier=False, keep_payment=False, store_default=DEFAULT_STORE_ID):
     """Supply detail for a purchase - quantity, cost, who it was bought from, the bill and GST. Required
     together for an explicit stock-in; on Add material, a brand-new material's first purchase is optional,
     but once either quantity or rate is given, both are needed (so it's never stocked with a quantity but
@@ -126,6 +251,7 @@ def _supply_fields(payload, *, require_quantity, require_supplier=False, keep_pa
     f.text("note", 200)
     f.text("bill_no", 60)
     f.money("gst_percent", nullable=True)
+    store_field(payload, f, default=store_default)
     has_qty = f.data.get("quantity") is not None
     has_rate = f.data.get("rate") is not None
     wants_stock = has_qty or has_rate or require_quantity
@@ -176,7 +302,7 @@ def _apply_stock_in(material, data):
     gst_percent = data.get("gst_percent") or Decimal("0")
     gst_amount = (amount * gst_percent / Decimal("100")).quantize(Decimal("0.01"))
     movement = MaterialMovement(
-        material=material, kind="in", quantity=qty, rate=rate, amount=amount,
+        material=material, kind="in", quantity=qty, rate=rate, amount=amount, store_id=data.get("store_id") or DEFAULT_STORE_ID,
         note=data.get("note", ""), entry_date=data["entry_date"], created_by_code=g.user.code,
         supplier_id=data.get("supplier_id"), bill_no=data.get("bill_no", ""),
         payment_mode=data.get("payment_mode", ""), payment_account=data.get("payment_account", ""), gst_percent=gst_percent, gst_amount=gst_amount,
@@ -239,7 +365,7 @@ def _negative_stock_message(material, movement) -> str:
     kind_word = "stock-in" if movement.kind == "in" else "issue"
     where = f" for {movement.project.title}" if movement.kind == "out" and movement.project else ""
     unit = f" {material.unit}" if material.unit else ""
-    return (f"Not enough {material.name} in stock on {movement.entry_date.isoformat()} for that "
+    return (f"Not enough {material.name} in stock{at_store(movement.store_id)} on {movement.entry_date.isoformat()} for that "
             f"{movement.quantity}{unit} {kind_word}{where} - check what's dated around then.")
 
 
@@ -258,23 +384,7 @@ def _recompute_material(material):
     request first just because it's the older row, even though the stock-in it's waiting on was actually
     approved earlier today. approved_at is always set the moment a movement actually becomes approved (see
     _status_fields/approve_movement) - the one thing that actually reflects real approval order."""
-    movements = (MaterialMovement.query.filter_by(material_id=material.id, status="approved")
-                 .order_by(MaterialMovement.entry_date, MaterialMovement.approved_at, MaterialMovement.id).all())
-    stock_qty = Decimal("0")
-    avg_rate = Decimal("0")
-    for mv in movements:
-        if mv.kind == "in":
-            new_qty = stock_qty + mv.quantity
-            if new_qty > 0:
-                avg_rate = ((stock_qty * avg_rate) + (mv.quantity * mv.rate)) / new_qty
-                avg_rate = avg_rate.quantize(Decimal("0.01"))
-            stock_qty = new_qty
-        else:
-            if mv.quantity > stock_qty:
-                raise _NegativeStock(mv)
-            mv.rate = avg_rate
-            mv.amount = (mv.quantity * avg_rate).quantize(Decimal("0.01"))
-            stock_qty -= mv.quantity
+    _stores, stock_qty, avg_rate = _replay(_approved_in_order(material.id), apply=True)
     material.stock_qty = stock_qty
     material.avg_rate = avg_rate
 
@@ -284,6 +394,7 @@ def _movement_fields(payload, *, needs_project):
     f.money("quantity", nullable=False)
     f.date("entry_date")
     f.text("note", 200)
+    store_field(payload, f, default=None)
     if needs_project:
         f.integer("project_id", low=1, high=999999999)
         if f.data.get("project_id") is None:
@@ -330,18 +441,31 @@ def _workers_for_client():
     return [{"id": w.id, "name": w.name} for w in Worker.query.order_by(Worker.name).all()]
 
 
+def _store_filter():
+    """The store the list is narrowed to (?store_id=), or None for every store together."""
+    store_id = request.args.get("store_id", type=int)
+    if store_id is not None and db.session.get(Store, store_id) is None:
+        abort(422, "Pick a store from the list")
+    return store_id
+
+
 @bp.get("/api/inventory/materials")
 def list_materials():
+    store_id = _store_filter()
     materials = Material.query.order_by(Material.is_active.desc(), Material.name).all()
+    state = store_state()
+    qty_map = {mid: {sid: qty for sid, (qty, _) in held.items()} for mid, held in state.items()}
+    rows = [_material_dict(m, store_id, qty_map, state) for m in materials]
     return jsonify(
-        materials=[m.to_dict() for m in materials],
+        materials=rows,
+        stores=stores_for_client(), store_id=store_id,
         projects=[{"id": p.id, "code": p.code, "title": p.title} for p in _current_projects()],
         suppliers=_suppliers_for_client(),
         payment_accounts=list(PAYMENT_ACCOUNTS),
         workers=_workers_for_client(),
         units=_units_for_client(),
         material_names=_material_names(),
-        total_stock_value=float(sum((m.stock_value for m in materials), start=0)),
+        total_stock_value=round(sum(r["stock_value"] for r in rows), 2),
         currency=settings_for_client()["currency"],
         # For the Material requests / Restock tabs' own badges (kohal, 2026-10-17, restock 2026-10-21) -
         # cheap enough to just count here rather than make the list page wait on a second request only to
@@ -375,14 +499,15 @@ def add_material():
         if movement.status == "approved":
             _recompute_material(material)
     db.session.commit()
-    return jsonify(material=material.to_dict(), movement=movement.to_dict() if movement else None), 201
+    return jsonify(material=_material_dict(material), movement=movement.to_dict() if movement else None), 201
 
 
 @bp.get("/api/inventory/materials/<int:material_id>")
 def get_material(material_id):
     material = _material_or_404(material_id)
     return jsonify(
-        material=material.to_dict(),
+        material=_material_dict(material),
+        stores=stores_for_client(),
         movements=[mv.to_dict() for mv in material.movements],
         projects=[{"id": p.id, "code": p.code, "title": p.title} for p in _current_projects()],
         suppliers=_suppliers_for_client(),
@@ -639,7 +764,7 @@ def update_material(material_id):
     if "is_active" in payload:
         material.is_active = bool(payload["is_active"])
     db.session.commit()
-    return jsonify(material=material.to_dict())
+    return jsonify(material=_material_dict(material))
 
 
 @bp.post("/api/inventory/materials/<int:material_id>/stock-in")
@@ -663,7 +788,7 @@ def stock_in(material_id):
             db.session.rollback()
             return jsonify(error=msg), 422
     db.session.commit()
-    return jsonify(material=material.to_dict(), movement=movement.to_dict()), 201
+    return jsonify(material=_material_dict(material), movement=movement.to_dict()), 201
 
 
 @bp.post("/api/inventory/materials/<int:material_id>/movements/<int:movement_id>/bill")
@@ -709,7 +834,7 @@ def update_movement(material_id, movement_id):
     payload = _payload()
     if movement.kind == "in":
         keep_payment = movement.payment_mode == "cash"      # an employee's cash purchase stays cash
-        f, _ = _supply_fields(payload, require_quantity=True, keep_payment=keep_payment)
+        f, _ = _supply_fields(payload, require_quantity=True, keep_payment=keep_payment, store_default=None)
         if f.errors:
             return jsonify(error="Check the highlighted fields", fields=f.errors), 422
         amount = f.data["quantity"] * f.data["rate"]
@@ -718,6 +843,7 @@ def update_movement(material_id, movement_id):
         movement.quantity = f.data["quantity"]
         movement.rate = f.data["rate"]
         movement.amount = amount
+        movement.store_id = f.data.get("store_id") or movement.store_id
         movement.entry_date = f.data["entry_date"]
         movement.note = f.data.get("note", "")
         movement.supplier_id = f.data.get("supplier_id")
@@ -734,6 +860,7 @@ def update_movement(material_id, movement_id):
         if f.errors:
             return jsonify(error="Check the highlighted fields", fields=f.errors), 422
         movement.quantity = f.data["quantity"]
+        movement.store_id = f.data.get("store_id") or movement.store_id
         movement.project_id = f.data["project_id"]
         movement.entry_date = f.data["entry_date"]
         movement.note = f.data.get("note", "")
@@ -750,7 +877,7 @@ def update_movement(material_id, movement_id):
         db.session.rollback()
         return jsonify(error=msg), 422
     db.session.commit()
-    return jsonify(material=material.to_dict(), movement=movement.to_dict())
+    return jsonify(material=_material_dict(material), movement=movement.to_dict())
 
 
 class _Overdrawn(Exception):
@@ -813,7 +940,7 @@ def approve_stock_in(material_id, movement_id):
         db.session.rollback()
         return jsonify(error=msg), 422
     db.session.commit()
-    return jsonify(material=material.to_dict(), movement=movement.to_dict())
+    return jsonify(material=_material_dict(material), movement=movement.to_dict())
 
 
 @bp.post("/api/inventory/materials/<int:material_id>/movements/<int:movement_id>/reject")
@@ -827,7 +954,7 @@ def reject_stock_in(material_id, movement_id):
         abort(403, "Only an accountant or office assistant can reject a stock-in.")
     reject_movement(movement, g.user)
     db.session.commit()
-    return jsonify(material=material.to_dict(), movement=movement.to_dict())
+    return jsonify(material=_material_dict(material), movement=movement.to_dict())
 
 
 # ---------- Material requests (kohal, 2026-10-17, updated 2026-10-19, 2026-10-20) ----------
@@ -848,7 +975,9 @@ def _material_request_dict(movement):
     d["material_name"] = movement.material.name
     d["material_code"] = movement.material.code
     d["unit"] = movement.material.unit
-    d["stock_qty"] = float(movement.material.stock_qty)
+    held = stock_by_store(movement.material)
+    d["stock_qty"] = float(held.get(movement.store_id, Decimal("0")))              # what the request's own store holds
+    d["store_stock"] = {str(sid): float(q) for sid, q in held.items()}             # and what each store does, for an approver who hands it out of another
     return d
 
 
@@ -864,6 +993,7 @@ def material_requests():
                .order_by(MaterialMovement.created_at).all())
     return jsonify(
         requests=[_material_request_dict(mv) for mv in pending],
+        stores=stores_for_client(),
         workers=_workers_for_client(),
         transport_modes=list(TRANSPORT_MODES),
         restock_count=len(_restock_rows()),
@@ -893,6 +1023,7 @@ def stock_in_requests():
                .order_by(MaterialMovement.approved_at.desc(), MaterialMovement.id.desc()).limit(100).all())
     return jsonify(
         requests=[_material_request_dict(mv) for mv in pending],
+        stores=stores_for_client(),
         history=[_material_request_dict(mv) for mv in history],
         materials=[{"id": m.id, "name": m.name, "unit": m.unit} for m in Material.query.filter_by(is_active=True).order_by(Material.name)],
         can_approve=can_approve_stock_in(g.user), currency=settings_for_client()["currency"],
@@ -932,15 +1063,18 @@ def _restock_rows():
     pending = (MaterialMovement.query
                .filter_by(kind="out", status="pending", requested=True)
                .order_by(MaterialMovement.created_at).all())
+    # One list per material *and store* - what Dhanbad is short of is not covered by what Nagpur holds.
     by_material = {}
     for mv in pending:
-        by_material.setdefault(mv.material_id, []).append(mv)
+        by_material.setdefault((mv.material_id, mv.store_id), []).append(mv)
+    qty_map = store_quantities()
 
     rows = []
-    for material_id, movements in by_material.items():
+    for (material_id, store_id), movements in by_material.items():
         material = movements[0].material
         total_requested = sum((mv.quantity for mv in movements), start=Decimal("0"))
-        shortfall = total_requested - material.stock_qty
+        held = stock_at(material, store_id, qty_map)
+        shortfall = total_requested - held
         if shortfall <= 0:
             continue
         by_project = {}
@@ -955,18 +1089,19 @@ def _restock_rows():
         projects = sorted(by_project.values(), key=lambda p: p["project_title"] or "")
         rows.append({
             "material_id": material.id, "material_code": material.code, "material_name": material.name,
-            "unit": material.unit, "stock_qty": float(material.stock_qty),
+            "store_id": store_id, "store_name": store_name(store_id),
+            "unit": material.unit, "stock_qty": float(held),
             "requested_qty": float(total_requested), "restock_qty": float(shortfall),
             "projects": [{**p, "quantity": float(p["quantity"])} for p in projects],
         })
-    rows.sort(key=lambda r: r["material_name"].lower())
+    rows.sort(key=lambda r: (r["material_name"].lower(), r["store_id"]))
     return rows
 
 
 @bp.get("/api/inventory/restock")
 def restock():
     return jsonify(
-        restock=_restock_rows(),
+        restock=_restock_rows(), stores=stores_for_client(),
         pending_request_count=MaterialMovement.query.filter_by(kind="out", status="pending").count(),
         stock_in_request_count=_stock_in_pending().count(),
     )
@@ -988,6 +1123,10 @@ def approve_material_request(movement_id):
 
     f = Fields(payload)
     f.money("quantity", nullable=False)
+    # The approver can hand it out of (or take it back into) a different store than the one asked for - material is often in another store.
+    store_field(payload, f, default=movement.store_id)
+    store_id = f.data.get("store_id") or movement.store_id
+    held = stock_at(material, store_id)
     qty = f.data.get("quantity")
     if qty is None:
         f.errors.setdefault("quantity", "Enter a quantity greater than 0")
@@ -995,14 +1134,15 @@ def approve_material_request(movement_id):
         f.errors["quantity"] = "Enter a quantity greater than 0"
     elif qty > requested:
         f.errors["quantity"] = f"Only {requested} {material.unit or ''} was requested".strip()
-    elif not is_return and qty > material.stock_qty:
-        f.errors["quantity"] = f"Only {material.stock_qty} {material.unit or 'in'} stock"
+    elif not is_return and qty > held:
+        f.errors["quantity"] = f"Only {held} {material.unit or 'in'} stock{at_store(store_id)}"
     _validate_given_by(payload, f, required=True)
     _transport_fields(payload, f, required=True)
     if f.errors:
         return jsonify(error="Check the highlighted fields", fields=f.errors), 422
 
     movement.quantity = qty
+    movement.store_id = store_id
     # _recompute_material replays every approved movement for this material in (entry_date, id) order to
     # work out whether stock ever went negative - but entry_date on a pending request is still whatever
     # date it was first *asked for* (request_material, app/projects.py, sets it to that day), never moved
@@ -1036,7 +1176,7 @@ def approve_material_request(movement_id):
             # not that the project is still owed anything.
             remainder = MaterialMovement(
                 material=material, kind="out", quantity=shortfall, rate=movement.rate, amount=shortfall * movement.rate,
-                project_id=movement.project_id, note=movement.note, entry_date=movement.entry_date,
+                project_id=movement.project_id, note=movement.note, entry_date=movement.entry_date, store_id=store_id,
                 created_by_code=movement.created_by_code, status="pending", requested=True,
             )
             db.session.add(remainder)
@@ -1047,7 +1187,7 @@ def approve_material_request(movement_id):
         db.session.rollback()
         return jsonify(error=msg), 422
     db.session.commit()
-    return jsonify(material=material.to_dict(), movement=_material_request_dict(movement),
+    return jsonify(material=_material_dict(material), movement=_material_request_dict(movement),
                     remainder=_material_request_dict(remainder) if remainder else None)
 
 
@@ -1081,4 +1221,4 @@ def delete_movement(material_id, movement_id):
     db.session.commit()
     if bill_filename:          # only delete the actual file once the row's gone for good, not before
         delete_upload("materials", bill_filename)
-    return jsonify(material=material.to_dict())
+    return jsonify(material=_material_dict(material))

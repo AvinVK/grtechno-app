@@ -30,8 +30,9 @@ from .constants import EXPENSE_HEADS, PAYMENT_ACCOUNTS
 from .auth import PROJECT_MANAGER_ROLE_KEYS, can_manage_cash_purchases
 from .extensions import db
 from .fooding import FOODING_SOURCE, raise_auto_topup
+from .inventory import store_field, stores_for_client
 from .models import (
-    AdminPurchase, CashAccount, CashPurchase, CashRequest, CashTopup, FoodingEntry, Material, MaterialUnit, Supplier, Worker, settings_for_client, utcnow,
+    DEFAULT_STORE_ID, AdminPurchase, CashAccount, CashPurchase, CashRequest, CashTopup, FoodingEntry, Material, MaterialUnit, Supplier, Worker, settings_for_client, utcnow,
 )
 from .timeutil import today_local
 from .uploads import DOCUMENT_TYPES, UploadError, delete_upload, save_upload
@@ -207,6 +208,7 @@ def my_cash_purchases():
         materials=[{"name": m.name, "unit": m.unit} for m in Material.query.filter_by(is_active=True).order_by(Material.name)],
         suppliers=[name for (name,) in db.session.query(Supplier.name).order_by(Supplier.name)],
         units=[u.name for u in MaterialUnit.query.order_by(MaterialUnit.name)],
+        stores=stores_for_client(),
         currency=settings_for_client()["currency"],
     )
 
@@ -274,6 +276,10 @@ def _purchase_fields(payload, require_head=False):
         f.data["gst_percent"], f.data["gst_amount"], f.data["amount"] = gst_percent, gst_amount, amount + gst_amount
     if "category" not in f.data:                  # mandatory (kohal, 2026-11-04) - missing or blank
         errors["category"] = "Choose a category"
+    if f.data.get("category") == "material":      # the store it is stocked into once approved (kohal, 2026-12-13)
+        store_field(payload, f)
+    else:
+        f.data.pop("store_id", None)
     # Only the admin's own purchase says which kind of expense it was (kohal, 2026-11-09: "only in the admin purchase") - office,
     # travel, fooding, stationery... An employee's logged purchase has no such field.
     if require_head and f.data.get("category") == "other":
@@ -315,7 +321,7 @@ def add_purchase():
         material_name=f.data["material_name"], quantity=f.data.get("quantity"),
         unit=f.data.get("unit", ""), amount=f.data["amount"], supplier=f.data.get("supplier", ""),
         category=f.data["category"], gst_percent=f.data.get("gst_percent") or 0, gst_amount=f.data.get("gst_amount") or 0,
-        note=f.data.get("note", ""), created_by_code=g.user.code, status="pending",
+        store_id=f.data.get("store_id"), note=f.data.get("note", ""), created_by_code=g.user.code, status="pending",
     )
     db.session.add(purchase)
     db.session.commit()
@@ -589,7 +595,7 @@ def _stock_in_purchase(purchase, default_note):
     movement = MaterialMovement(
         material=material, kind="in", quantity=qty, rate=(cost / qty).quantize(Decimal("0.01")),
         amount=cost, gst_percent=purchase.gst_percent, gst_amount=purchase.gst_amount, total_cost=purchase.amount,
-        supplier=supplier, payment_mode="cash",
+        supplier=supplier, payment_mode="cash", store_id=purchase.store_id or DEFAULT_STORE_ID,
         note=(purchase.note or default_note)[:200], entry_date=purchase.entry_date,
         bill_filename=None, created_by_code=purchase.created_by_code, status="approved",
         approved_by_code=g.user.code, approved_at=utcnow(),
@@ -637,6 +643,7 @@ def list_admin_purchases():
         suppliers=[name for (name,) in db.session.query(Supplier.name).order_by(Supplier.name)],
         units=[u.name for u in MaterialUnit.query.order_by(MaterialUnit.name)],
         expense_heads=EXPENSE_HEADS,
+        stores=stores_for_client(),
         payment_accounts=list(PAYMENT_ACCOUNTS),
         currency=settings_for_client()["currency"],
     )
@@ -659,7 +666,7 @@ def add_admin_purchase():
         category=f.data["category"], expense_head=f.data.get("expense_head", ""), entry_date=f.data.get("entry_date") or today_local(),
         material_name=f.data["material_name"], quantity=f.data.get("quantity"), unit=f.data.get("unit", ""),
         gst_percent=f.data.get("gst_percent") or 0, gst_amount=f.data.get("gst_amount") or 0, amount=f.data["amount"],
-        supplier=f.data.get("supplier", ""), note=f.data.get("note", ""), payment_account=account,
+        supplier=f.data.get("supplier", ""), note=f.data.get("note", ""), payment_account=account, store_id=f.data.get("store_id"),
         created_by_code=g.user.code,
     )
     db.session.add(purchase)

@@ -73,7 +73,7 @@
       return [
         summary(money(r.total, cur), `stock in, GST ${money(r.gst, cur)} · ${r.count} ${r.count === 1 ? 'purchase' : 'purchases'}`),
         dayList(r.days, 'bought', (e) => row(e.name,
-          [`${withUnit(e.quantity, e.unit)} at ${money(e.rate, cur)}`, e.supplier || null, e.bill_no ? `Bill ${e.bill_no}` : null].filter(Boolean).join(' · '), money(e.total, cur)),
+          [`${withUnit(e.quantity, e.unit)} at ${money(e.rate, cur)}`, e.store || null, e.supplier || null, e.bill_no ? `Bill ${e.bill_no}` : null].filter(Boolean).join(' · '), money(e.total, cur)),
           cur, 'No stock came in between these dates.'),
       ];
     }
@@ -81,11 +81,11 @@
       return [
         summary(money(r.total, cur), `allocated to projects · ${r.count} ${r.count === 1 ? 'entry' : 'entries'}`),
         dayList(r.days, 'allocated', (e) => row(e.name,
-          [e.project_code, e.project, `${e.kind === 'Returned' ? 'Returned ' : ''}${withUnit(Math.abs(e.quantity), e.unit)}`].filter(Boolean).join(' · '), money(e.amount, cur)),
+          [e.project_code, e.project, `${e.kind === 'Returned' ? 'Returned ' : ''}${withUnit(Math.abs(e.quantity), e.unit)}`, e.store || null].filter(Boolean).join(' · '), money(e.amount, cur)),
           cur, 'No material was allocated to a project between these dates.'),
       ];
     }
-    const short = r.short.map((s) => row(s.name, `${withUnit(s.in_stock, s.unit)} in stock · ${withUnit(s.requested, s.unit)} asked for${s.projects.length ? ` by ${s.projects.join(', ')}` : ''}`, `Short ${withUnit(s.short_by, s.unit)}`));
+    const short = r.short.map((s) => row(s.name, `${withUnit(s.in_stock, s.unit)} in ${s.store || 'stock'} · ${withUnit(s.requested, s.unit)} asked for${s.projects.length ? ` by ${s.projects.join(', ')}` : ''}`, `Short ${withUnit(s.short_by, s.unit)}`));
     return [
       summary(money(r.total, cur), `stock value on ${dayLabel(r.date)}`),
       block('Inventory status', null, r.rows.map((m) => row(m.name, m.status === 'In stock' ? `${withUnit(m.quantity, m.unit)} at ${money(m.rate, cur)}` : 'None left in stock', m.status === 'In stock' ? money(m.value, cur) : null)),
@@ -97,7 +97,7 @@
   function showInventory(data, report) {
     const mine = picked[report.key] = picked[report.key] || {};
     const today = new Date().toLocaleDateString('en-CA');
-    Object.assign(mine, { part: mine.part || 'in', from: mine.from || `${today.slice(0, 8)}01`, to: mine.to || today, as_on: mine.as_on || today, material: mine.material || '' });
+    Object.assign(mine, { part: mine.part || 'in', from: mine.from || `${today.slice(0, 8)}01`, to: mine.to || today, as_on: mine.as_on || today, material: mine.material || '', store: mine.store || '' });
     const link = h('a', { class: 'btn primary', download: '', href: '#', title: 'One Excel file with a sheet for stock in, stock out and the inventory status' }, 'Download Excel');
     const body = h('div', { class: 'inventory-report' });
     const filters = h('div', { class: 'inventory-filters' });
@@ -106,6 +106,7 @@
     const syncLink = () => {
       const q = new URLSearchParams({ from: mine.from, to: mine.to, as_on: mine.as_on });
       if (mine.material) q.set('material_id', mine.material);
+      if (mine.store) q.set('store_id', mine.store);
       link.href = `/api/reports/${report.key}?${q}`;
     };
     const chips = h('div', { class: 'stage-filter', role: 'group', 'aria-label': 'Inventory report' },
@@ -113,13 +114,18 @@
     const markChips = () => chips.querySelectorAll('.filter-chip').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.part === mine.part)));
 
     let materials = null;
+    let stores = [];
     function drawFilters() {
       markChips();
       clear(filters);
+      // One store, or all of them together (kohal, 2026-12-13) - for all three reports.
+      const storeSel = selectField([{ value: '', label: 'All stores' }, ...stores.map((s) => ({ value: s.id, label: s.name }))], mine.store, { title: 'Store', placeholder: 'All stores' });
+      storeSel.addEventListener('change', () => { mine.store = String(storeSel.value || ''); syncLink(); draw(); });
+      const storeRow = h('div', { class: 'field-row' }, field('store', 'Store', storeSel));
       if (mine.part === 'status') {
         const asOn = dateField(mine.as_on, { placeholder: 'Pick the day', clearable: false });
         asOn.addEventListener('change', () => { mine.as_on = asOn.value || today; syncLink(); draw(); });
-        filters.append(h('div', { class: 'field-row inv-row' }, field('as_on', 'Status as on', asOn), link));
+        filters.append(h('div', { class: 'field-row inv-row' }, field('as_on', 'Status as on', asOn), link), storeRow);
         return;
       }
       const from = dateField(mine.from, { placeholder: 'From', clearable: false });
@@ -129,6 +135,7 @@
       to.addEventListener('change', () => { mine.to = to.value || mine.to; syncLink(); draw(); });
       mat.addEventListener('change', () => { mine.material = mat.value || ''; syncLink(); draw(); });
       filters.append(h('div', { class: 'field-row' }, field('from', 'From', from), field('to', 'To', to)),
+        storeRow,
         h('div', { class: 'field-row inv-row' }, field('material', 'Material', mat), link));
     }
 
@@ -138,10 +145,11 @@
       clear(body).append(h('p', { class: 'loading' }, 'Loading…'));
       const q = new URLSearchParams({ part: mine.part, from: mine.from, to: mine.to, as_on: mine.as_on });
       if (mine.material) q.set('material_id', mine.material);
+      if (mine.store) q.set('store_id', mine.store);
       let d;
       try { d = await api(`/api/inventory/report?${q}`); } catch (err) { if (mineTicket === ticket) clear(body).append(h('p', { class: 'empty-state' }, err.message)); return; }
       if (mineTicket !== ticket) return;
-      if (!materials) { materials = d.materials; drawFilters(); }            // the material list arrives with the first answer
+      if (!materials) { materials = d.materials; stores = d.stores || []; drawFilters(); }            // the material and store lists arrive with the first answer
       clear(body).append(...inventoryBlocks(mine.part, d, d.currency));
     }
 

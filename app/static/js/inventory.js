@@ -21,6 +21,30 @@
   const addLink = $('.appbar-primary');
   const showAddLink = (visible) => { if (addLink) addLink.hidden = !visible; };
 
+  /* ---------- which store (kohal, 2026-12-13: Nagpur / Dhanbad / Virtual local) ---------- */
+
+  // The store Inventory is narrowed to, kept while moving between its tabs - '' is every store together. Forms start on it too.
+  let storeFilter = '';
+  const storeName = (stores, id) => ((stores || []).find((s) => String(s.id) === String(id)) || {}).name || '';
+  const inStore = (row) => !storeFilter || String(row.store_id) === storeFilter;
+  const shortStore = (name) => String(name || '').replace(/\s+store$/i, '');
+
+  // The row of store chips under the tabs; picking one re-draws the page it sits on.
+  function storeBar(stores, redraw) {
+    const chip = (id, label) => h('button', {
+      type: 'button', class: 'filter-chip', 'aria-pressed': String(storeFilter === String(id)),
+      onclick: () => { storeFilter = String(id); redraw(); },
+    }, label);
+    return h('div', { class: 'stage-filter store-filter', role: 'group', 'aria-label': 'Store' },
+      chip('', 'All stores'), ...stores.map((s) => chip(s.id, shortStore(s.name))));
+  }
+
+  // "Nagpur 6 · Dhanbad 4" - where a material's stock is, for the list when every store is showing.
+  function whereStocked(m, stores) {
+    const parts = stores.filter((s) => Number((m.store_stock || {})[s.id]) > 0).map((s) => `${shortStore(s.name)} ${m.store_stock[s.id]}`);
+    return parts.length > 1 ? parts.join(' · ') : '';
+  }
+
   /* ---------- the Materials / Material requests tab bar ---------- */
 
   // Three tabs at the top of Inventory, same pill shape as Projects' own section tabs (kohal, 2026-10-17:
@@ -46,18 +70,19 @@
     LD.resetAppbarBack?.();
     clear(view).append(h('p', { class: 'loading' }, 'Loading inventory…'));
     let data;
-    try { data = await api('/api/inventory/materials'); } catch (err) { clear(view).append(h('p', { class: 'empty-state' }, err.message)); return; }
+    try { data = await api(`/api/inventory/materials${storeFilter ? `?store_id=${storeFilter}` : ''}`); } catch (err) { clear(view).append(h('p', { class: 'empty-state' }, err.message)); return; }
 
     const search = h('input', { type: 'search', placeholder: 'Search materials', 'aria-label': 'Search materials' });
     const count = h('p', { class: 'result-count', 'aria-live': 'polite' });
     const results = h('ul', { class: 'card-group' });
 
     function materialRow(m) {
+      const where = storeFilter ? '' : whereStocked(m, data.stores);
       return h('li', {}, h('a', { class: 'p-row', href: `#m${m.id}` },
         h('span', { class: 'p-tile', 'data-status': m.is_active ? 'running' : 'planned', 'aria-hidden': 'true' }, (m.name[0] || '?').toUpperCase()),
         h('span', { class: 'p-main' },
           h('span', { class: 'row-title' }, m.name, !m.is_active ? h('span', { class: 'chip chip-off' }, 'Archived') : null),
-          h('span', { class: 'row-sub' }, `${m.code} · ${m.stock_qty} ${m.unit || ''}`.trim(), ' in stock',
+          h('span', { class: 'row-sub' }, `${m.code} · ${m.stock_qty} ${m.unit || ''}`.trim(), ' in stock', where ? ` (${where})` : '',
             m.pending_requested_qty > 0 ? h('span', { class: 'chip chip-today' }, ` Needs ${m.pending_requested_qty} more`) : null)),
         h('span', { class: 'row-value' }, money(m.stock_value, data.currency)),
         h('span', { class: 'row-chevron', 'aria-hidden': 'true' }, '›')));
@@ -66,14 +91,15 @@
     function refresh() {
       const q = search.value.trim().toLowerCase();
       const items = data.materials.filter((m) => !q || m.name.toLowerCase().includes(q));
-      count.textContent = `${plural(items.length, 'material', 'materials')} · ${money(data.total_stock_value, data.currency)} in stock`;
+      count.textContent = `${plural(items.length, 'material', 'materials')} · ${money(data.total_stock_value, data.currency)} in stock${storeFilter ? ` at ${storeName(data.stores, storeFilter)}` : ''}`;
       clear(results).append(...items.map(materialRow));
       if (!items.length) results.append(h('li', {}, h('p', { class: 'empty-state' }, data.materials.length
         ? 'No materials match this search.' : 'No materials yet. Add one to start tracking stock.')));
     }
     search.oninput = refresh;
 
-    clear(view).append(h('div', {}, inventoryTabs('list', data.pending_request_count, data.restock_count, data.stock_in_request_count), h('div', { class: 'filters' }, search), count, results));
+    clear(view).append(h('div', {}, inventoryTabs('list', data.pending_request_count, data.restock_count, data.stock_in_request_count),
+      storeBar(data.stores, showList), h('div', { class: 'filters' }, search), count, results));
     refresh();
   }
 
@@ -121,6 +147,16 @@
     // adding stock back can't go negative, so there's no second ceiling to take the min against here.
     const maxQty = isReturn ? Number(r.quantity) : Math.min(Number(r.quantity), Number(r.stock_qty));
     const qty = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: String(maxQty) });
+    // Which store it is handed out of (or comes back into) - the one the project asked for, unless the material is in another.
+    const storeSel = LD.storeField(data.stores, r.store_id);
+    const hint = h('p', { class: 'hint' });
+    const showHint = () => {
+      const held = (r.store_stock || {})[storeSel.value] ?? 0;
+      hint.textContent = isReturn ? `${r.quantity} ${r.unit || ''} to come back`.trim()
+        : `${r.quantity} ${r.unit || ''} requested · ${held} ${r.unit || ''} in ${storeName(data.stores, storeSel.value)}`.trim();
+    };
+    storeSel.addEventListener('change', showHint);
+    showHint();
     const givenBy = searchField(data.workers.map((w) => ({ value: w.id, label: w.name })), '',
       { placeholder: isReturn ? 'Who brought it back' : 'Who took it' });
     const transportMode = transportModePicker(data.transport_modes, '');
@@ -142,7 +178,7 @@
         const res = await api(`/api/inventory/material-requests/${r.id}/approve`, {
           method: 'POST',
           body: {
-            quantity: qty.value, given_by_worker_id: givenBy.value ? Number(givenBy.value) : null,
+            quantity: qty.value, store_id: Number(storeSel.value), given_by_worker_id: givenBy.value ? Number(givenBy.value) : null,
             transport_mode: transportMode.value, transported_at: `${transportedDay.value}T${transportedTime.value || '00:00'}`,
           },
         });
@@ -159,9 +195,8 @@
     };
     overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true' },
       h('h2', {}, `${isReturn ? 'Accept return' : 'Approve'} · ${r.material_name}`),
-      h('p', { class: 'hint' }, isReturn
-        ? `${r.quantity} ${r.unit || ''} to come back`.trim()
-        : `${r.quantity} ${r.unit || ''} requested · ${r.stock_qty} ${r.unit || ''} in stock`.trim()),
+      hint,
+      field('store_id', isReturn ? 'Back into store' : 'From store', storeSel),
       field('quantity', isReturn ? 'Quantity actually returned' : 'Quantity to hand over', qty),
       field('given_by_worker_id', isReturn ? 'Received by' : 'Given by', givenBy),
       field('transport_mode', 'Transport', transportMode),
@@ -192,6 +227,7 @@
         h('span', { class: 'row-title' }, `${r.material_code} · ${r.material_name}`),
         h('span', { class: 'row-sub' },
           [fmtDate(r.entry_date),
+            r.store_name,
             r.kind === 'in' ? 'Return' : null,
             `${r.quantity} ${r.unit || ''}`.trim(),
             r.project_title ? `${r.project_code} · ${r.project_title}` : null,
@@ -214,12 +250,15 @@
     } catch (err) { clear(view).append(h('p', { class: 'empty-state' }, err.message)); return; }
 
     const reload = () => showRequests();
-    const rows = data.requests.map((r) => h('li', { class: 'p-row' },
+    const shown = data.requests.filter(inStore);
+    const shownHistory = history.requests.filter(inStore);
+    const rows = shown.map((r) => h('li', { class: 'p-row' },
       h('span', { class: 'chip chip-today' }, r.kind === 'in' ? 'Return' : 'Pending'),
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, `${r.material_code} · ${r.material_name}`),
         h('span', { class: 'row-sub' },
           [r.kind === 'in' ? `${r.quantity} ${r.unit || ''} to return`.trim() : `${r.quantity} ${r.unit || ''} requested`.trim(),
+            r.store_name ? `${r.kind === 'in' ? 'Back into' : 'From'} ${r.store_name}` : null,
             r.kind === 'in' ? null : `${r.stock_qty} ${r.unit || ''} in stock`.trim(),
             r.project_title ? `${r.project_code} · ${r.project_title}` : null,
             // When it was asked for (kohal, 2026-11-08: "i wanna show date of request as well here") - a pending request's
@@ -232,12 +271,13 @@
 
     clear(view).append(h('div', {},
       inventoryTabs('requests', data.requests.length, data.restock_count, data.stock_in_request_count),
-      data.requests.length
+      storeBar(data.stores, showRequests),
+      shown.length
         ? h('ul', { class: 'card-group' }, rows)
         : h('p', { class: 'empty-state' }, 'No pending requests right now.'),
       h('div', { class: 'list-head' }, h('h2', {}, 'History')),
-      history.requests.length
-        ? h('ul', { class: 'card-group' }, history.requests.map(historyRow))
+      shownHistory.length
+        ? h('ul', { class: 'card-group' }, shownHistory.map(historyRow))
         : h('p', { class: 'empty-state' }, 'Nothing dealt with yet.')));
   }
 
@@ -252,9 +292,10 @@
     try { data = await api('/api/inventory/stock-in-requests'); } catch (err) { clear(view).append(h('p', { class: 'empty-state' }, err.message)); return; }
     const cur = data.currency;
     const reload = () => showStockIns();
-    const line = (r) => [fmtDate(r.entry_date), `${r.quantity} ${r.unit || ''}`.trim(), r.supplier_name, r.bill_no ? `Bill ${r.bill_no}` : null,
+    const line = (r) => [fmtDate(r.entry_date), r.store_name, `${r.quantity} ${r.unit || ''}`.trim(), r.supplier_name, r.bill_no ? `Bill ${r.bill_no}` : null,
       r.created_by_name ? `Requested by ${r.created_by_name}` : null, r.note || null].filter(Boolean).join(' · ');
-    const pendingRows = data.requests.map((r) => h('li', { class: 'p-row' },
+    const pending = data.requests.filter(inStore);
+    const pendingRows = pending.map((r) => h('li', { class: 'p-row' },
       h('span', { class: 'chip chip-today' }, 'Pending'),
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, `${r.material_code} · ${r.material_name}`),
@@ -263,7 +304,8 @@
           h('button', { type: 'button', class: 'link-btn', onclick: () => approveOrRejectStockIn(r.material_id, r, true, reload) }, 'Approve'),
           h('button', { type: 'button', class: 'link-btn', onclick: () => approveOrRejectStockIn(r.material_id, r, false, reload) }, 'Reject')) : null),
       h('span', { class: 'row-value' }, money(r.total_cost, cur))));
-    const historyRows = data.history.map((r) => h('li', { class: 'p-row' },
+    const historyShown = data.history.filter(inStore);
+    const historyRows = historyShown.map((r) => h('li', { class: 'p-row' },
       h('span', { class: `chip ${r.status === 'approved' ? 'chip-active' : 'chip-off'}` }, r.status === 'approved' ? 'Approved' : 'Rejected'),
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, `${r.material_code} · ${r.material_name}`),
@@ -271,11 +313,12 @@
       h('span', { class: 'row-value' }, money(r.total_cost, cur))));
     clear(view).append(h('div', {},
       inventoryTabs('stockin', data.pending_request_count, data.restock_count, data.requests.length),
-      h('div', { class: 'list-head' }, h('h2', {}, `${data.requests.length} waiting`)),
+      storeBar(data.stores, showStockIns),
+      h('div', { class: 'list-head' }, h('h2', {}, `${pending.length} waiting`)),
       data.can_approve ? null : h('p', { class: 'hint' }, 'An accountant, office assistant or the admin approves these.'),
-      data.requests.length ? h('ul', { class: 'card-group' }, pendingRows) : h('p', { class: 'empty-state' }, 'No stock-in requests waiting.'),
+      pending.length ? h('ul', { class: 'card-group' }, pendingRows) : h('p', { class: 'empty-state' }, 'No stock-in requests waiting.'),
       h('div', { class: 'list-head' }, h('h2', {}, 'History')),
-      data.history.length ? h('ul', { class: 'card-group' }, historyRows) : h('p', { class: 'empty-state' }, 'Nothing dealt with yet.')));
+      historyShown.length ? h('ul', { class: 'card-group' }, historyRows) : h('p', { class: 'empty-state' }, 'Nothing dealt with yet.')));
   }
 
   /* ---------- Restock: every material a pending request needs more of than is on hand ---------- */
@@ -300,15 +343,17 @@
       return h('li', {}, h('a', { class: 'p-row', href: `#m${r.material_id}` },
         h('span', { class: 'p-main' },
           h('span', { class: 'row-title' }, `${r.material_code} · ${r.material_name}`),
-          h('span', { class: 'row-sub' }, `${r.stock_qty} ${r.unit || ''} in stock · Required: ${neededBy}`.trim())),
+          h('span', { class: 'row-sub' }, `${r.stock_qty} ${r.unit || ''} in ${r.store_name || 'stock'} · Required: ${neededBy}`.trim())),
         h('span', { class: 'row-value' }, `Restock ${r.restock_qty} ${r.unit || ''}`.trim()),
         h('span', { class: 'row-chevron', 'aria-hidden': 'true' }, '›')));
     }
 
+    const shortRows = data.restock.filter(inStore);
     clear(view).append(h('div', {},
       inventoryTabs('restock', data.pending_request_count, data.restock.length, data.stock_in_request_count),
-      data.restock.length
-        ? h('ul', { class: 'card-group' }, data.restock.map(restockRow))
+      storeBar(data.stores, showRestock),
+      shortRows.length
+        ? h('ul', { class: 'card-group' }, shortRows.map(restockRow))
         : h('p', { class: 'empty-state' }, 'Nothing short right now - every pending request fits inside current stock.')));
   }
 
@@ -391,6 +436,7 @@
     const givenBy = !isIn ? searchField(data.workers.map((w) => ({ value: w.id, label: w.name })), mv.given_by_worker_id ?? '', { placeholder: 'Who gave it out' }) : null;
     const date = dateField(mv.entry_date, { placeholder: 'Date' });
     const note = h('input', { type: 'text', maxlength: 200, autocomplete: 'off', value: mv.note || '' });
+    const storeSel = LD.storeField(data.stores, mv.store_id);
 
     if (isIn) {
       const recalc = () => {
@@ -426,7 +472,7 @@
           return;
         }
       }
-      const body = { quantity: qty.value, entry_date: date.value, note: note.value };
+      const body = { quantity: qty.value, entry_date: date.value, note: note.value, store_id: Number(storeSel.value) };
       if (isIn) Object.assign(body, {
         rate: rate.value, supplier_id: supplierSel.value || null, bill_no: billNo.value,
         gst_percent: gstPercent.value || '0',
@@ -444,6 +490,7 @@
     };
     overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true' },
       h('h2', {}, isIn ? 'Edit stock in' : 'Edit issue'),
+      field('store_id', isIn ? 'Into store' : 'From store', storeSel),
       field('quantity', 'Quantity', qty),
       isIn ? field('rate', 'Purchase cost', rate) : field('project_id', 'Project', project),
       isIn ? field('supplier_id', 'Supplier name', supplierSel) : field('given_by_worker_id', 'Given by', givenBy),
@@ -503,7 +550,7 @@
       h('span', { class: `chip ${isIn ? 'chip-active' : 'chip-off'}` }, isIn ? '+ Stock in' : '− Issued'),
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, `${mv.quantity} ${isIn ? 'at ' + money(mv.rate, currency) : ''}`.trim(), ' ', statusChip(mv)),
-        h('span', { class: 'row-sub' }, [fmtDate(mv.entry_date), mv.project_title ? `${mv.project_code} · ${mv.project_title}` : null, ...extra, mv.note || null, mv.created_by_name ? `by ${mv.created_by_name}` : null].filter(Boolean).join(' · ')),
+        h('span', { class: 'row-sub' }, [fmtDate(mv.entry_date), mv.store_name, mv.project_title ? `${mv.project_code} · ${mv.project_title}` : null, ...extra, mv.note || null, mv.created_by_name ? `by ${mv.created_by_name}` : null].filter(Boolean).join(' · ')),
         h('span', { class: 'bill-links' },
           isIn ? billControl(materialId, mv, onChanged) : null,
           h('button', { type: 'button', class: 'link-btn', onclick: () => editMovementSheet(materialId, mv, data, onChanged) }, 'Edit'),
@@ -540,6 +587,8 @@
         h('div', { class: 'stat' },
           h('span', { class: 'stat-label' }, 'Stock value'),
           h('span', { class: 'stat-value is-text' }, money(m.stock_value, data.currency)))),
+      h('ul', { class: 'store-stock' }, data.stores.map((s) => h('li', {},
+        h('span', {}, s.name), h('strong', {}, `${(m.store_stock || {})[s.id] || 0} ${m.unit || ''}`.trim())))),
       h('div', { class: 'form-actions' },
         h('a', { class: 'btn primary', href: `#m${m.id}/stock-in` }, '+ Stock in'),
         h('button', { class: `btn small ${m.is_active ? 'danger' : ''}`, type: 'button', onclick: () => archiveMaterial(m, !m.is_active) }, m.is_active ? 'Archive' : 'Restore')),
@@ -584,6 +633,7 @@
     const gstAmount = showSupply ? h('input', { type: 'text', disabled: true, value: money(SM.gst_amount || 0, currency) }) : null;
     const totalCost = showSupply ? h('input', { type: 'text', disabled: true, value: money(SM.total_cost || 0, currency) }) : null;
     const remarks = showSupply ? h('input', { type: 'text', maxlength: 200, autocomplete: 'off', value: SM.note || '' }) : null;
+    const storeSel = showSupply ? LD.storeField(data.stores, SM.store_id ?? storeFilter) : null;
 
     if (showSupply) {
       const recalc = () => {
@@ -632,7 +682,7 @@
         }
         const supplyBody = showSupply ? {
           quantity: qty.value, rate: rate.value, supplier_id: supplierSel.value || null, bill_no: billNo.value,
-          gst_percent: gstPercent.value || '0', note: remarks.value,
+          gst_percent: gstPercent.value || '0', note: remarks.value, store_id: Number(storeSel.value),
         } : null;
         const body = {};
         for (const [name, el] of Object.entries(controls)) body[name] = el.value;
@@ -669,6 +719,7 @@
         field('frequency', 'Frequency used in material', controls.frequency),
         field('used_in', 'Used in', controls.used_in, { wide: true }),
         field('notes', 'Notes', controls.notes, { wide: true }),
+        showSupply ? field('store_id', 'Into store', storeSel) : null,
         showSupply ? field('quantity', 'Quantity', qty) : null,
         showSupply ? field('rate', 'Purchase cost', rate) : null,
         showSupply ? field('supplier_id', 'Supplier name', supplierSel) : null,
@@ -859,6 +910,7 @@
     const totalCost = h('input', { type: 'text', disabled: true, value: money(0, currency) });
     const date = dateField(todayIso(), { placeholder: 'Date' });
     const note = h('input', { type: 'text', maxlength: 200, autocomplete: 'off' });
+    const storeSel = LD.storeField(data.stores, storeFilter);       // starts on the store Inventory is showing, else the first (Nagpur)
 
     const recalc = () => {
       const q = Number(qty.value) || 0;
@@ -895,7 +947,7 @@
           }
         }
         const body = {
-          quantity: qty.value, entry_date: date.value, note: note.value,
+          quantity: qty.value, entry_date: date.value, note: note.value, store_id: Number(storeSel.value),
           rate: rate.value, supplier_id: supplierSel.value || null, bill_no: billNo.value,
           gst_percent: gstPercent.value || '0',
         };
@@ -918,6 +970,7 @@
       h('p', { class: 'hint' }, 'Credit purchase - the total is added to what you owe this supplier (see Suppliers on the Me tab). Employee cash purchases are stocked in automatically once approved. You can attach the bill later from the material history.'),
       errorBox,
       h('div', { class: 'form-grid' },
+        field('store_id', 'Into store', storeSel),
         field('quantity', 'Quantity', qty),
         field('rate', 'Purchase cost', rate),
         field('supplier_id', 'Supplier name', supplierSel),
