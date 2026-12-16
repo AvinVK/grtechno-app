@@ -3,6 +3,7 @@ A project normally starts from a won lead (create_project_from_lead) and is then
 manager or the admin. Work that is already running can be added directly (create_project)."""
 
 import re
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, g, jsonify, render_template, request
@@ -13,10 +14,11 @@ from . import inventory as inv
 from .adhoc import _adhoc_kind, requested_names, stage_info, stock_options
 from .auth import PROJECT_MANAGER_ROLE_KEYS, visible_clients, visible_projects
 from .constants import (
-    ACCEPTED_PAYMENT_MODES, PAUSE_REASONS, PAYMENT_ACCOUNTS, PAYMENT_MODES, PROJECT_ATTACHMENT_TYPES, PROJECT_DOCUMENT_TYPES, PROJECT_STAGES,
+    ACCEPTED_PAYMENT_MODES, PAUSE_REASONS, PAYMENT_ACCOUNTS, PAYMENT_MODES, PROJECT_ATTACHMENT_TYPES, PROJECT_DOCUMENT_TYPES, PROJECT_EXPENSE_CATEGORIES,
+    PROJECT_STAGES,
 )
 from .extensions import db
-from .models import Activity, Attendance, Client, CommissionPayment, Material, MaterialMovement, Project, ProjectDocument, ProjectExpense, ProjectPayment, ProjectStage, ProjectStagePhoto, Service, User, Worker, WorkerAttendance, keep_recorded_at, settings_for_client, utcnow
+from .models import Activity, Attendance, Client, CommissionPayment, FoodingAccount, Material, MaterialMovement, Project, ProjectDocument, ProjectExpense, ProjectPayment, ProjectStage, ProjectStagePhoto, Service, User, Worker, WorkerAttendance, keep_recorded_at, settings_for_client, utcnow
 from .accounts import spend_error
 from .modules import check_module
 from .reference_data import PROJECT_STATUSES
@@ -393,12 +395,54 @@ def _wage_expenses(project):
     return rows, total
 
 
+def _fooding_days():
+    """Which days' food each project carries (kohal, 2026-12-16: "cal total fooding expenses towards a project based on attendance. If a
+    daily wages guy logs in to 2 diff projects ..., assign the fooding expense to first project") - {(project id, worker id): {days}}.
+    A day's food is eaten once, so a daily-wage worker with fooding on who was at two projects that day counts for the one checked into
+    first. Attendance is the same two sources as the wages above."""
+    workers = Worker.query.filter_by(employment_type="daily_wages", fooding_opt_in=True).all()
+    by_user = {w.user_code: w.id for w in workers if w.user_code}
+    seen = []                                           # (worker id, day, check-in in local time or None, project id)
+    if workers:
+        seen += [(a.worker_id, a.work_date, a.check_in_at, a.project_id) for a in WorkerAttendance.query.filter(
+            WorkerAttendance.worker_id.in_([w.id for w in workers]), WorkerAttendance.status == "present",
+            WorkerAttendance.project_id.isnot(None))]
+    if by_user:
+        seen += [(by_user[a.user_code], a.work_date, to_local(a.check_in_at).replace(tzinfo=None), a.project_id) for a in Attendance.query.filter(
+            Attendance.user_code.in_(by_user), Attendance.status == "approved", Attendance.project_id.isnot(None))]
+    first = {}                                          # (worker id, day) -> (no time, time, project id): the smallest is the first
+    for worker_id, day, at, project_id in seen:
+        rank = (at is None, at or datetime.min, project_id)
+        if (worker_id, day) not in first or rank < first[(worker_id, day)]:
+            first[(worker_id, day)] = rank
+    out = {}
+    for (worker_id, day), (_, _, project_id) in first.items():
+        out.setdefault((project_id, worker_id), set()).add(day)
+    return out
+
+
+def _fooding_expenses(project, days=None):
+    """This project's food, one row a worker: the daily amount for each day of theirs it carries (see _fooding_days). Worked out, never
+    entered - the money itself leaves the accounts when it is credited to the employee's fooding balance."""
+    days = _fooding_days() if days is None else days
+    daily = FoodingAccount.DAILY_AMOUNT
+    rows = []
+    for (project_id, worker_id), dates in days.items():
+        if project_id != project.id:
+            continue
+        rows.append({"worker_id": worker_id, "worker_name": db.session.get(Worker, worker_id).name, "days": len(dates),
+                     "daily_amount": float(daily), "amount": float(daily * len(dates))})
+    rows.sort(key=lambda r: r["worker_name"].lower())
+    return rows, float(sum((Decimal(str(r["amount"])) for r in rows), start=Decimal("0")))
+
+
 def _detail(project):
     client = project.client
     can_assign = g.user.sees_all
     materials, total_material_cost = _material_costs(project)
     expenses, total_expense = _expenses(project)
     wage_expenses, total_wage_expense = _wage_expenses(project)
+    fooding_expenses, total_fooding_expense = _fooding_expenses(project)
     body = {
         "project": project.to_dict(detail=True),
         "client": {"id": client.id, "name": client.name, "contact_name": client.contact_name, "phone": client.phone},
@@ -423,6 +467,9 @@ def _detail(project):
         "total_tally_expense": float(sum((e.amount for e in project.expenses if e.kind == "expense"), start=Decimal("0"))),
         "wage_expenses": wage_expenses,
         "total_wage_expense": total_wage_expense,
+        "fooding_expenses": fooding_expenses,
+        "total_fooding_expense": total_fooding_expense,
+        "expense_categories": PROJECT_EXPENSE_CATEGORIES,
         "stages": project.stage_rows,
         "current_stage_key": project.current_stage_key,
         "pause_reasons": PAUSE_REASONS,
@@ -1234,20 +1281,25 @@ def delete_commission_payment(project_id, expense_id, payment_id):
     return jsonify(_detail(project))
 
 
-# ---------- expenses on a project another team runs (kohal, 2026-11-14) ----------
+# ---------- plain expenses on a project (kohal, 2026-11-14, every project since 2026-12-16) ----------
 #
-# "projects which are maintained by other team but admin pays for this and he wants to keep a tally of expenses" - with the project's
-# managed_by_others switch on, its Expense tab takes plain expenses: what it was for, who it was paid to (optional), how much, the day,
+# Transportation, travelling, core cutting and the rest: which kind, what it was for, who it was paid to (optional), how much, the day,
 # and - when picked - the account it was paid from, which makes it a debit there in Accounts (one CommissionPayment, see ProjectExpense).
+# They began as the tally of a project another team runs, hence the routes' name.
 
 def _tally_fields(payload):
-    """(amount, account, data, errors) for a plain expense - what it was for, who it went to, how much, when, and the account it came from."""
+    """(amount, account, data, errors) for a plain expense - its kind, what it was for, who it went to, how much, when, and the account it
+    came from. The kind says enough on its own, except "Misc expenses", which needs a few words."""
     f = Fields(payload)
-    f.text("note", 300, required=True, label="what the expense was for")
+    f.text("note", 300)
     f.text("person_name", 120)
     f.date("entry_date")
     errors = f.errors
-    if "note" not in payload:
+    category = payload.get("category")
+    if category not in PROJECT_EXPENSE_CATEGORIES:
+        errors["category"] = "Choose the kind of expense"
+    f.data["category"] = category
+    if category == "Misc expenses" and not f.data.get("note") and "note" not in errors:
         errors["note"] = "Enter what the expense was for"
     amount = None
     if payload.get("amount") in (None, ""):
@@ -1284,15 +1336,14 @@ def _json_object():
 @bp.post("/api/projects/<int:project_id>/tally-expenses")
 def add_tally_expense(project_id):
     project = _project_or_404(project_id)
-    if not project.managed_by_others:
-        abort(409, "Switch on \"Run by another team\" in the project's More details first.")
     amount, account, data, errors = _tally_fields(_json_object())
     if not errors and account and (short := spend_error(account, amount, data["entry_date"])):
         errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     expense = ProjectExpense(project=project, kind="expense", person_name=data.get("person_name", ""), percent=Decimal("0"),
-                             basis_amount=Decimal("0"), amount=amount, entry_date=data["entry_date"], note=data["note"], created_by_code=g.user.code)
+                             basis_amount=Decimal("0"), amount=amount, entry_date=data["entry_date"], note=data.get("note") or "",
+                             category=data["category"], created_by_code=g.user.code)
     db.session.add(expense)
     if account:
         db.session.add(CommissionPayment(expense=expense, amount=amount, paid_date=data["entry_date"], payment_account=account,
@@ -1312,7 +1363,8 @@ def update_tally_expense(project_id, expense_id):
         errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
-    expense.amount, expense.entry_date, expense.note = amount, data["entry_date"], data["note"]
+    expense.amount, expense.entry_date, expense.note = amount, data["entry_date"], data.get("note") or ""
+    expense.category = data["category"]
     expense.person_name = data.get("person_name", "")
     payment = expense.payments[0] if expense.payments else None
     if account and payment is not None:

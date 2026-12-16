@@ -18,8 +18,9 @@ from flask import Blueprint, Response, abort, g, jsonify, render_template, reque
 
 from . import report_view
 from .constants import CLOSED_STAGES, OPEN_STAGES, STAGES
-from .models import Attendance, Lead, MaterialMovement, Project, ProjectExpense, Worker, WorkerAttendance, settings_for_client
-from .projects import _expenses, _material_costs, _wage_expenses
+from .extensions import db
+from .models import Attendance, FoodingAccount, Lead, MaterialMovement, Project, ProjectExpense, Worker, WorkerAttendance, settings_for_client
+from .projects import _expenses, _fooding_days, _fooding_expenses, _material_costs, _wage_expenses
 from .reference_data import PROJECT_STATUSES
 from .constants import ADHOC_STATUSES
 from .payroll import DAY_RATE_TYPES, _day_by_day, _day_rate_slot_row, _salaried_earned, salaried_month
@@ -320,7 +321,7 @@ PROJECT_STATUS_OPTIONS = [{"value": "all", "label": "All"}] + [
 
 def projects_report(year, month, status="all"):
     """Every project (of the chosen status) with what went into it in the month: material issued (net of returns),
-    who was there and for how long, daily-wage cost, commission and other expenses - the same figures a project's own
+    who was there and for how long, daily-wage cost, their fooding, commission and other expenses - the same figures a project's own
     Materials, Team and Expense tabs show, cut to the month, with the totals to date alongside. Sheets are sorted by
     project so each project's rows sit together, and have filter buttons to pick one."""
     cur = settings_for_client()["currency"]
@@ -386,6 +387,18 @@ def projects_report(year, month, status="all"):
             wage_by_project[pid] += cost
     attendance_detail = [[by_id[pid].code, by_id[pid].title, d, person, src, cin, cout, hrs] for pid, d, person, src, cin, cout, hrs in detail]
 
+    # Fooding for the days worked, by the same rule as a project's Expense tab (one project a day - see projects._fooding_days).
+    fooding_days = _fooding_days()
+    fooding_by_project = Counter()
+    for (pid, worker_id), dates in fooding_days.items():
+        this_month = [d for d in dates if first <= d <= last]
+        if pid not in by_id or not this_month:
+            continue
+        amount = float(FoodingAccount.DAILY_AMOUNT * len(this_month))
+        fooding_by_project[pid] += amount
+        wage_rows.append([by_id[pid].code, by_id[pid].title, None, "Fooding", db.session.get(Worker, worker_id).name,
+                          f"{len(this_month)} day{'s' if len(this_month) != 1 else ''} at {float(FoodingAccount.DAILY_AMOUNT):g}", amount])
+
     # Commission and any other money paid out of the project, entered on its Expense tab.
     exps = (ProjectExpense.query.filter(ProjectExpense.project_id.in_(ids), ProjectExpense.entry_date >= first, ProjectExpense.entry_date <= last)
             .order_by(ProjectExpense.project_id, ProjectExpense.entry_date, ProjectExpense.id).all()) if ids else []
@@ -398,26 +411,28 @@ def projects_report(year, month, status="all"):
         commission_by_project[e.project_id] += float(e.amount)
     for e in other:
         other_by_project[e.project_id] += float(e.amount)
-    expense_rows = sorted(wage_rows + [[by_id[e.project_id].code, by_id[e.project_id].title, e.entry_date, e.kind.replace("_", " ").title(),
+    expense_rows = sorted(wage_rows + [[by_id[e.project_id].code, by_id[e.project_id].title, e.entry_date, e.category or e.kind.replace("_", " ").title(),
                                          e.worker.name if e.worker else e.person_name, e.note, float(e.amount)] for e in other], key=lambda r: (r[0], str(r[2] or "")))
 
     # One line per project: what it is worth and has received, what went into it this month, and the cost to date.
     summary_rows = []
     for p in projects:
-        month_cost = material_by_project[p.id] + wage_by_project[p.id] + commission_by_project[p.id] + other_by_project[p.id]
-        to_date = _material_costs(p)[1] + _wage_expenses(p)[1] + _expenses(p)[1]
+        month_cost = (material_by_project[p.id] + wage_by_project[p.id] + fooding_by_project[p.id] + commission_by_project[p.id]
+                      + other_by_project[p.id])
+        to_date = _material_costs(p)[1] + _wage_expenses(p)[1] + _fooding_expenses(p, fooding_days)[1] + _expenses(p)[1]
         value = float(p.net_amount) if p.net_amount is not None else None
         received = float(p.paid_amount)
         summary_rows.append([p.code, p.title, p.client.name if p.client else "", STATUS_LABEL.get(p.status, p.status),
                              p.manager.name if p.manager else "", value, received, round(value - received, 2) if value is not None else None,
-                             round(material_by_project[p.id], 2), round(wage_by_project[p.id], 2), round(commission_by_project[p.id], 2),
+                             round(material_by_project[p.id], 2), round(wage_by_project[p.id], 2), round(fooding_by_project[p.id], 2),
+                             round(commission_by_project[p.id], 2),
                              round(other_by_project[p.id], 2), round(month_cost, 2), round(to_date, 2)])
-    totals = ["Total", None, None, None, None, None, None, None] + [round(sum(r[i] for r in summary_rows), 2) for i in range(8, 14)]
+    totals = ["Total", None, None, None, None, None, None, None] + [round(sum(r[i] for r in summary_rows), 2) for i in range(8, 15)]
     status_label = next(o["label"] for o in PROJECT_STATUS_OPTIONS if o["value"] == status)
     head = [["Projects report", None], ["Month", label], ["Project status", status_label], ["Projects included", len(projects)],
             ["Generated", today_local()], [None, None]]
     table_header = ["Project", "Title", "Client", "Status", "Manager", f"Value ({cur})", f"Received to date ({cur})", f"Still to receive ({cur})",
-                    f"Materials in {label} ({cur})", f"Daily wages in {label} ({cur})", f"Commission in {label} ({cur})",
+                    f"Materials in {label} ({cur})", f"Daily wages in {label} ({cur})", f"Fooding in {label} ({cur})", f"Commission in {label} ({cur})",
                     f"Other expenses in {label} ({cur})", f"Total cost in {label} ({cur})", f"Cost to date, all time ({cur})"]
     rows = head + [table_header] + summary_rows + [totals]
 
@@ -479,7 +494,7 @@ REPORTS = {
               "build": leads_report},
     "payroll": {"title": "Payroll and wages", "about": "Daily wages and salaried employees: earned, paid and still due, attendance, and every payment made.",
                 "build": payroll_report},
-    "projects": {"title": "Projects", "about": "For each project: material used, attendance and daily wages, other expenses and commission, with totals to date.",
+    "projects": {"title": "Projects", "about": "For each project: material used, attendance, daily wages and fooding, other expenses and commission, with totals to date.",
                  "build": projects_report, "filters": [{"key": "status", "label": "Project status", "options": PROJECT_STATUS_OPTIONS}]},
     "expenses": {"title": "Expenses", "about": "What was spent on each expense type - office, travelling, fooding, stationery, bank EMI and the rest - with every entry and the account it was paid from.",
                  "build": _expenses_report, "filters": [{"key": "head", "label": "Expense type", "options": HEAD_OPTIONS}]},

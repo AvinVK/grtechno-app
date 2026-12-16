@@ -22,7 +22,7 @@ CARDS = {
     ("payroll", "Attendance (daily wages)"): {"title": [0], "sub": [-3, -2, -1]},
     ("payroll", "Salaried"): {"title": [0], "sub": [1, 4, 6], "value": 3},
     ("payroll", "Payments"): {"title": [1], "sub": [0, 2, 6], "value": 5},
-    ("projects", "Summary"): {"title": [0, 1], "sub": [2, 3, 13], "value": 12, "header": "Project"},
+    ("projects", "Summary"): {"title": [0, 1], "sub": [2, 3, 14], "value": 13, "header": "Project"},
     ("projects", "Materials used"): {"title": [3], "sub": [2, 0, 4, 5], "value": 8, "unit": {5: 6}},
     ("projects", "Attendance"): {"title": [2], "sub": [0, 4, 5], "value": 7},
     ("projects", "Attendance by day"): {"title": [3], "sub": [2, 0, 4, 7]},

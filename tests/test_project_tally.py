@@ -15,7 +15,7 @@ def _flag(client, pid, on=True):
 
 
 def _expense(client, pid, **over):
-    body = {"note": "Site tiles", "person_name": "Sharma Traders", "amount": "12500", "entry_date": "2026-11-10", "payment_account": "GR BB", **over}
+    body = {"category": "Misc expenses", "note": "Site tiles", "person_name": "Sharma Traders", "amount": "12500", "entry_date": "2026-11-10", "payment_account": "GR BB", **over}
     return client.post(f"/api/projects/{pid}/tally-expenses", json=body)
 
 
@@ -59,11 +59,16 @@ def test_material_cannot_be_requested_or_returned_while_it_is_on(app, client, ad
     assert admin_client.post(f"/api/projects/{pid}/material-requests", json={"material_id": mat, "quantity": 2}).status_code == 201
 
 
-def test_an_expense_needs_the_flag_on(client, admin_client):
+def test_any_project_takes_an_expense_of_each_category(client, admin_client):
+    """kohal, 2026-12-16: transportation, travelling, core cutting and misc expenses on every project."""
     pid = make_project(client, admin_client)
-    assert _expense(admin_client, pid).status_code == 409
-    _flag(admin_client, pid)
-    assert _expense(admin_client, pid).status_code == 201
+    for category in ("Transportation", "Travelling", "Core cutting"):
+        res = _expense(admin_client, pid, category=category, note="", amount="100", payment_account="")
+        assert res.status_code == 201, res.get_json()
+    body = _expense(admin_client, pid, amount="50", payment_account="").get_json()
+    assert sorted(e["category"] for e in body["expenses"]) == ["Core cutting", "Misc expenses", "Transportation", "Travelling"]
+    assert body["total_tally_expense"] == 350.0
+    assert body["expense_categories"] == ["Transportation", "Travelling", "Core cutting", "Misc expenses"]
 
 
 def test_an_expense_is_kept_in_the_tally_and_paid_from_its_account(app, client, admin_client):
@@ -89,7 +94,7 @@ def test_an_expense_without_an_account_is_only_on_the_tally(client, admin_client
 def test_a_bad_expense_is_refused_and_nothing_is_saved(app, client, admin_client):
     pid = make_project(client, admin_client)
     _flag(admin_client, pid)
-    for over, field in (({"note": "  "}, "note"), ({"note": "x" * 301}, "note"), ({"amount": "0"}, "amount"), ({"amount": "abc"}, "amount"),
+    for over, field in (({"category": ""}, "category"), ({"category": "Snacks"}, "category"), ({"note": "  "}, "note"), ({"note": "x" * 301}, "note"), ({"amount": "0"}, "amount"), ({"amount": "abc"}, "amount"),
                         ({"amount": ""}, "amount"), ({"payment_account": "Piggy bank"}, "payment_account"), ({"person_name": "x" * 121}, "person_name"),
                         ({"entry_date": "2999-01-01"}, "entry_date"), ({"entry_date": "soon"}, "entry_date")):
         res = _expense(admin_client, pid, **over)
@@ -103,15 +108,15 @@ def test_an_expense_can_be_edited_and_its_account_follows(app, client, admin_cli
     pid = make_project(client, admin_client)
     _flag(admin_client, pid)
     eid = _expense(admin_client, pid).get_json()["expenses"][0]["id"]
-    res = admin_client.patch(f"/api/projects/{pid}/tally-expenses/{eid}", json={"note": "Site tiles and grout", "person_name": "Sharma", "amount": "13000",
+    res = admin_client.patch(f"/api/projects/{pid}/tally-expenses/{eid}", json={"category": "Core cutting", "note": "Site tiles and grout", "person_name": "Sharma", "amount": "13000",
                                                                               "entry_date": "2026-11-11", "payment_account": "CASH"})
     e = res.get_json()["expenses"][0]
-    assert (e["note"], e["amount"], e["entry_date"]) == ("Site tiles and grout", 13000.0, "2026-11-11")
+    assert (e["category"], e["note"], e["amount"], e["entry_date"]) == ("Core cutting", "Site tiles and grout", 13000.0, "2026-11-11")
     assert [(p["amount"], p["payment_account"]) for p in e["payments"]] == [(13000.0, "CASH")]
     assert _ledger(admin_client) == [] and [r["amount"] for r in _ledger(admin_client, "CASH")] == [13000.0]
-    res = admin_client.patch(f"/api/projects/{pid}/tally-expenses/{eid}", json={"note": "Site tiles", "amount": "13000", "payment_account": ""})
+    res = admin_client.patch(f"/api/projects/{pid}/tally-expenses/{eid}", json={"category": "Misc expenses", "note": "Site tiles", "amount": "13000", "payment_account": ""})
     assert res.get_json()["expenses"][0]["payments"] == [] and _ledger(admin_client, "CASH") == []
-    res = admin_client.patch(f"/api/projects/{pid}/tally-expenses/{eid}", json={"note": "Site tiles", "amount": "13000", "payment_account": "YES BANK"})
+    res = admin_client.patch(f"/api/projects/{pid}/tally-expenses/{eid}", json={"category": "Misc expenses", "note": "Site tiles", "amount": "13000", "payment_account": "YES BANK"})
     assert [p["payment_account"] for p in res.get_json()["expenses"][0]["payments"]] == ["YES BANK"]
 
 
@@ -150,7 +155,6 @@ def test_an_expense_stays_on_the_tally_after_the_flag_is_switched_off(client, ad
     _flag(admin_client, pid, False)
     detail = admin_client.get(f"/api/projects/{pid}").get_json()
     assert detail["total_tally_expense"] == 12500.0 and len(detail["expenses"]) == 1
-    assert _expense(admin_client, pid).status_code == 409
 
 
 def test_the_projects_report_lists_the_expense_under_expenses(app, client, admin_client):
@@ -161,4 +165,4 @@ def test_the_projects_report_lists_the_expense_under_expenses(app, client, admin
     assert res.status_code == 200
     wb = load_workbook(io.BytesIO(res.data))
     expenses = [[c.value for c in r] for r in wb["Expenses"].iter_rows(min_row=2)]
-    assert [(e[3], e[4], e[5], e[6]) for e in expenses] == [("Expense", "Sharma Traders", "Site tiles", 12500)]
+    assert [(e[3], e[4], e[5], e[6]) for e in expenses] == [("Misc expenses", "Sharma Traders", "Site tiles", 12500)]

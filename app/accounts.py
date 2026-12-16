@@ -186,9 +186,9 @@ def _all_rows(account):
 
     for c in CommissionPayment.query.filter(on(CommissionPayment.payment_account)).all():
         e = c.expense
-        if e.kind == "expense":                         # a plain expense on a project another team runs (kohal, 2026-11-14)
+        if e.kind == "expense":                         # a plain expense on a project (kohal, 2026-11-14)
             rows.append(_row("debit", c.paid_date, c.amount, "Project expense", e.person_name,
-                             f"{e.project.code} · {e.project.title} · {e.note}", requested_by=c.created_by.name if c.created_by else None,
+                             " · ".join(x for x in (e.project.code, e.project.title, e.category, e.note) if x), requested_by=c.created_by.name if c.created_by else None,
                              account=c.payment_account, at=c.created_at))
             continue
         rows.append(_row("debit", c.paid_date, c.amount, "Commission", e.given_to, f"{e.project.code} · {e.project.title}",
