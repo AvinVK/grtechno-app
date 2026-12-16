@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from flask import Blueprint, Response, abort, g, jsonify, render_template, request
 
+from . import report_view
 from .constants import CLOSED_STAGES, OPEN_STAGES, STAGES
 from .models import Attendance, Lead, MaterialMovement, Project, ProjectExpense, Worker, WorkerAttendance, settings_for_client
 from .projects import _expenses, _material_costs, _wage_expenses
@@ -520,6 +521,28 @@ def transactions_view():
     return jsonify(transactions_report.report(request.args))
 
 
+def _picked(report):
+    """The month and filters asked for, for a report picked by month."""
+    year, month = _month_or_default(request.args.get("month"))
+    chosen = {}
+    for f in report.get("filters", []):                         # each filter is optional (first option) but never a guess
+        value = request.args.get(f["key"]) or f["options"][0]["value"]
+        if value not in {o["value"] for o in f["options"]}:
+            abort(422, f"Pick a valid {f['label'].lower()}")
+        chosen[f["key"]] = value
+    return year, month, chosen
+
+
+@bp.get("/api/reports/<name>/view")
+def month_view(name):
+    """A monthly report as shown on the Reports page - the same sheets as its Excel file (see app/report_view.py)."""
+    report = REPORTS.get(name)
+    if report is None or report.get("range"):                   # Inventory and Transactions have views of their own
+        abort(404)
+    year, month, chosen = _picked(report)
+    return jsonify(sheets=report_view.view(name, report["build"](year, month, **chosen), settings_for_client()["currency"]))
+
+
 @bp.get("/api/reports/<name>")
 def download(name):
     report = REPORTS.get(name)
@@ -533,13 +556,7 @@ def download(name):
                 "Content-Disposition": f'attachment; filename="{report["filename"](request.args, "pdf")}"', "Cache-Control": "no-store"})
         return Response(build_workbook(report["build"](request.args)), mimetype=XLSX_TYPE, headers={
             "Content-Disposition": f'attachment; filename="{report["filename"](request.args)}"', "Cache-Control": "no-store"})
-    year, month = _month_or_default(request.args.get("month"))
-    chosen = {}
-    for f in report.get("filters", []):                         # each filter is optional (first option) but never a guess
-        value = request.args.get(f["key"]) or f["options"][0]["value"]
-        if value not in {o["value"] for o in f["options"]}:
-            abort(422, f"Pick a valid {f['label'].lower()}")
-        chosen[f["key"]] = value
+    year, month, chosen = _picked(report)
     data = build_workbook(report["build"](year, month, **chosen))
     suffix = "".join(f"-{v}" for k, v in chosen.items() if v != "all")
     filename = f"{report['title'].lower().replace(' ', '-')}-report-{year}-{month:02d}{suffix}.xlsx"

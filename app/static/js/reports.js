@@ -1,7 +1,7 @@
 /* Reports (kohal, 2026-11-05: "monthly reports in excel format to document everything happening in the business") -
    one subtab per report, each with a month filter of its own (kohal: "diff subtabs for diff reports with month filter
-   separately for all") plus any extra filter that report has (the Projects report filters on project status), and a
-   button to download that report as an Excel file. Admin only; see app/reports.py. What is picked on one tab is
+   separately for all") plus any extra filter that report has (the Projects report filters on project status), a
+   button to download that report as an Excel file, and the same figures on screen below (kohal, 2026-12-16). Admin only; see app/reports.py. What is picked on one tab is
    remembered for that tab alone while the page is open.
    The Inventory subtab is different (kohal, 2026-11-14): three reports inside it - stock in, stock out and the inventory status on a day - picked
    by a date range (and a material) instead of a month, shown on screen and downloaded as one Excel with a sheet for each.
@@ -39,19 +39,21 @@
   /* Stock in and stock out show one line per day - how many materials moved and what it cost - and "More" slides that day's materials up from the
      bottom in a scrollable sheet (kohal, 2026-11-14: "only show quantity and cost of that day and when clicking on more, it should open a bar from
      bottom which will be scrollable"). Quantities in different units (metres, pieces) can't be added up, so the line counts materials, not units. */
-  function daySheet(day, rows, cur, hint) {
+  function bottomSheet(title, hint, rows) {
     const overlay = h('div', { class: 'confirm-overlay sheet-overlay' });
     const closeX = h('button', { class: 'icon-x', type: 'button', 'aria-label': 'Close' }, '×');
     const finish = closeOnBack(() => overlay.remove());
     closeX.onclick = () => finish();
     overlay.onclick = (e) => { if (e.target === overlay) finish(); };
-    overlay.append(h('div', { class: 'amount-sheet day-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': dayLabel(day.date) },
+    overlay.append(h('div', { class: 'amount-sheet day-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('div', { class: 'day-sheet-head' },
-        h('div', {}, h('h2', {}, dayLabel(day.date)), h('p', { class: 'hint' }, hint || `${money(day.total, cur)} · ${day.entries.length} ${day.entries.length === 1 ? 'entry' : 'entries'}`)),
+        h('div', {}, h('h2', {}, title), hint ? h('p', { class: 'hint' }, hint) : null),
         closeX),
       h('ul', { class: 'card-group day-sheet-list' }, rows)));
     document.body.append(overlay);
   }
+  const daySheet = (day, rows, cur, hint) => bottomSheet(dayLabel(day.date),
+    hint || `${money(day.total, cur)} · ${day.entries.length} ${day.entries.length === 1 ? 'entry' : 'entries'}`, rows);
 
   const dayRow = (day, what, rows, cur) => {
     const names = new Set(day.entries.map((e) => e.name)).size;
@@ -247,33 +249,95 @@
     draw();
   }
 
+  /* ---------- The monthly reports ---------- */
+
+  /* Each one is shown on screen as well as downloaded (kohal, 2026-12-16): a chip for each sheet of its Excel file, then that sheet's rows as
+     cards, with every column of a row behind "More". The server builds both from the same figures (app/report_view.py). */
+  const PAGE = 100;                                       // rows drawn at a time - a busy month's attendance can run to hundreds
+
+  const fieldRow = ([label, value]) => h('li', { class: 'p-row' },
+    h('span', { class: 'p-main' }, h('span', { class: 'row-sub' }, label), h('span', { class: 'row-title' }, value)));
+  const cardRow = (c) => h('li', { class: 'p-row day-row' },
+    h('span', { class: 'p-main' }, h('span', { class: 'row-title' }, c.title || '—'), c.sub ? h('span', { class: 'row-sub' }, c.sub) : null),
+    c.value ? h('span', { class: 'row-value' }, c.value) : null,
+    h('button', { class: 'btn small', type: 'button', onclick: () => bottomSheet(c.title || '—', '', c.fields.map(fieldRow)) }, 'More'));
+
+  function sheetBlocks(sheet) {
+    if (sheet.kind === 'summary') {
+      return sheet.blocks.map((b) => h('section', { class: 'p-section' },
+        b.title ? h('div', { class: 'p-section-head' }, h('h3', {}, b.title)) : null,
+        h('ul', { class: 'card-group' }, b.rows.map((r) => row(r.label, r.sub, r.value)))));
+    }
+    if (!sheet.rows.length) return [h('p', { class: 'hint' }, 'Nothing to show for this month.')];
+    const list = h('ul', { class: 'card-group' });
+    const more = h('button', { class: 'btn', type: 'button' }, 'Show more');
+    let shown = 0;
+    const grow = () => {
+      list.append(...sheet.rows.slice(shown, shown + PAGE).map(cardRow));
+      shown += PAGE;
+      more.hidden = shown >= sheet.rows.length;
+    };
+    more.onclick = grow;
+    grow();
+    return [
+      summary(String(sheet.rows.length), sheet.rows.length === 1 ? 'record' : 'records'),
+      list, more,
+      ...(sheet.total ? [h('ul', { class: 'card-group' }, cardRow(sheet.total))] : []),
+      ...sheet.notes.map((n) => h('p', { class: 'hint' }, n)),
+    ];
+  }
+
   function showReport(data, report) {
     if (report.key === 'transactions') return showTransactions(data, report);
     if (report.range) return showInventory(data, report);
     const mine = picked[report.key] = picked[report.key] || { month: data.current };
-    const link = h('a', { class: 'btn primary', download: '', href: '#' }, 'Download Excel');
-    const sync = () => {
-      const query = new URLSearchParams({ month: mine.month });
-      report.filters.forEach((f) => { if (mine[f.key] && mine[f.key] !== f.options[0].value) query.set(f.key, mine[f.key]); });
-      link.href = `/api/reports/${report.key}?${query}`;
+    const link = h('a', { class: 'btn primary', download: '', href: '#', title: 'One Excel file for the month, rebuilt from the live records each time' }, 'Download Excel');
+    const chips = h('div', { class: 'stage-filter', role: 'group', 'aria-label': 'Part of the report' });
+    const body = h('div', { class: 'inventory-report' });
+    let ticket = 0;
+    let sheets = [];
+
+    const query = () => {
+      const q = new URLSearchParams({ month: mine.month });
+      report.filters.forEach((f) => { if (mine[f.key] && mine[f.key] !== f.options[0].value) q.set(f.key, mine[f.key]); });
+      return q;
     };
+    const showSheet = () => {
+      const sheet = sheets.find((s) => s.name === mine.sheet) || sheets[0];
+      mine.sheet = sheet.name;
+      clear(chips).append(...sheets.map((s) => h('button', { class: 'filter-chip', type: 'button', 'aria-pressed': String(s === sheet),
+        onclick: () => { mine.sheet = s.name; showSheet(); } }, s.name)));
+      clear(body).append(...sheetBlocks(sheet));
+    };
+    async function draw() {
+      const mineTicket = ++ticket;
+      link.href = `/api/reports/${report.key}?${query()}`;
+      clear(body).append(h('p', { class: 'loading' }, 'Loading…'));
+      let d;
+      try { d = await api(`/api/reports/${report.key}/view?${query()}`); } catch (err) { if (mineTicket === ticket) clear(body).append(h('p', { class: 'empty-state' }, err.message)); return; }
+      if (mineTicket !== ticket) return;
+      sheets = d.sheets;
+      showSheet();
+    }
+
     const monthSel = selectField(data.months, mine.month, { title: 'Month', placeholder: 'Choose a month' });
-    monthSel.addEventListener('change', () => { mine.month = monthSel.value || data.current; sync(); });
+    monthSel.addEventListener('change', () => { mine.month = monthSel.value || data.current; draw(); });
     const filterFields = report.filters.map((f) => {
       mine[f.key] = mine[f.key] || f.options[0].value;
       const sel = selectField(f.options, mine[f.key], { title: f.label, placeholder: f.label });
-      sel.addEventListener('change', () => { mine[f.key] = sel.value || f.options[0].value; sync(); });
+      sel.addEventListener('change', () => { mine[f.key] = sel.value || f.options[0].value; draw(); });
       return field(f.key, f.label, sel);
     });
-    sync();
     clear(view).append(h('div', {},
       tabBar(data.reports, report.key),
       h('div', { class: 'project-detail' },
         h('p', { class: 'hint' }, report.about),
-        field('month', 'Month', monthSel),
-        ...filterFields,
-        h('div', { class: 'acct-actions' }, link),
-        h('p', { class: 'hint' }, 'One Excel file for the month, rebuilt from the live records each time you download it.'))));
+        h('div', { class: 'inventory-filters' },
+          field('month', 'Month', monthSel),
+          ...filterFields,
+          h('div', { class: 'acct-actions' }, link)),
+        chips, body)));
+    draw();
   }
 
   async function load() {
