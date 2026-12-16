@@ -60,6 +60,20 @@ def test_each_day_is_counted_once_for_the_first_project_checked_into(app, admin_
     assert _food(admin_client, b) == ({"Deepak Daily": (2, 400.0), "Sita Daily": (1, 200.0)}, 600.0)
 
 
+def test_a_days_wage_also_goes_only_to_the_first_project(app, admin_client):
+    """kohal, 2026-12-16: "it should go only towards the first project attendance"."""
+    a, b = _seed(app)
+    wages = lambda pid: {r["worker_name"]: (r["days"], r["amount"]) for r in admin_client.get(f"/api/projects/{pid}").get_json()["wage_expenses"]}
+    assert wages(a) == {"Deepak Daily": (2, 1000.0), "Ravi NoFood": (1, 500.0)}
+    assert wages(b) == {"Deepak Daily": (2, 1000.0)}                  # the 6th and 8th; Sita has no wage set
+    book = load_workbook(io.BytesIO(admin_client.get("/api/reports/projects?month=2026-10").data), data_only=True)
+    rows = list(book["Summary"].iter_rows(values_only=True))
+    col = next(r for r in rows if r[0] == "Project").index("Daily wages in October 2026 (₹)")
+    assert {r[1]: r[col] for r in rows if r[1] in ("Plant A", "Plant B")} == {"Plant A": 1500, "Plant B": 1000}
+    there = {(r[1], r[2]): (r[4], r[7]) for r in book["Attendance"].iter_rows(min_row=2, values_only=True)}
+    assert there[("Plant A", "Deepak Daily")] == (4, 1000)            # there on four days, paid by this project for two
+
+
 def test_the_projects_report_carries_the_same_fooding(app, admin_client):
     _seed(app)
     wb = load_workbook(io.BytesIO(admin_client.get("/api/reports/projects?month=2026-10").data), data_only=True)

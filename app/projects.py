@@ -12,7 +12,7 @@ from werkzeug.exceptions import abort
 
 from . import inventory as inv
 from .adhoc import _adhoc_kind, requested_names, stage_info, stock_options
-from .auth import PROJECT_MANAGER_ROLE_KEYS, visible_clients, visible_projects
+from .auth import PROJECT_MANAGER_ROLE_KEYS, can_add_project_expenses, visible_clients, visible_projects
 from .constants import (
     ACCEPTED_PAYMENT_MODES, PAUSE_REASONS, PAYMENT_ACCOUNTS, PAYMENT_MODES, PROJECT_ATTACHMENT_TYPES, PROJECT_DOCUMENT_TYPES, PROJECT_EXPENSE_CATEGORIES,
     PROJECT_STAGES,
@@ -366,41 +366,11 @@ def _expenses(project):
     return rows, total
 
 
-def _wage_expenses(project):
-    """A daily-wage worker's cost on this project, computed rather than entered (kohal, 2026-10-20: "for
-    every daily wages worker, admin has entered the daily wage amount... if the worker checks in project 1
-    on day 1,2,3, then the total expense will be = (daily wages*3)") - their day rate times how many distinct
-    days they're recorded present here, from whichever source actually has them: their own app check-in
-    (Attendance) or a WhatsApp day logged for them (WorkerAttendance), the same two sources _team above
-    combines - deduped by date so a day caught by both is never paid twice. Only employment_type ==
-    'daily_wages' workers with a wage_amount set are counted; a salaried worker's attendance isn't
-    project-costed this way."""
-    rows = []
-    workers = Worker.query.filter_by(employment_type="daily_wages").filter(Worker.wage_amount.isnot(None)).all()
-    for w in workers:
-        days = {a.work_date for a in WorkerAttendance.query.filter_by(
-            project_id=project.id, worker_id=w.id, status="present")}
-        if w.user_code:
-            days.update(a.work_date for a in Attendance.query.filter_by(
-                project_id=project.id, user_code=w.user_code, status="approved"))
-        if not days:
-            continue
-        amount = (w.wage_amount * len(days)).quantize(Decimal("0.01"))
-        rows.append({
-            "worker_id": w.id, "worker_name": w.name, "days": len(days),
-            "wage_amount": float(w.wage_amount), "amount": float(amount),
-        })
-    rows.sort(key=lambda r: r["worker_name"].lower())
-    total = float(sum((Decimal(str(r["amount"])) for r in rows), start=Decimal("0")))
-    return rows, total
-
-
-def _fooding_days():
-    """Which days' food each project carries (kohal, 2026-12-16: "cal total fooding expenses towards a project based on attendance. If a
-    daily wages guy logs in to 2 diff projects ..., assign the fooding expense to first project") - {(project id, worker id): {days}}.
-    A day's food is eaten once, so a daily-wage worker with fooding on who was at two projects that day counts for the one checked into
-    first. Attendance is the same two sources as the wages above."""
-    workers = Worker.query.filter_by(employment_type="daily_wages", fooding_opt_in=True).all()
+def _first_project_days(workers):
+    """{(project id, worker id): {days}} - which days each of these workers counts for which project. A day is paid and fed once, so
+    someone at two projects on one day counts only for the one checked into first (kohal, 2026-12-16: "it should go only towards the first
+    project attendance", for wages and fooding alike). Attendance is their own app check-in (Attendance, approved) or a WhatsApp day logged
+    for them (WorkerAttendance, present) - the same two sources _team above combines."""
     by_user = {w.user_code: w.id for w in workers if w.user_code}
     seen = []                                           # (worker id, day, check-in in local time or None, project id)
     if workers:
@@ -419,6 +389,39 @@ def _fooding_days():
     for (worker_id, day), (_, _, project_id) in first.items():
         out.setdefault((project_id, worker_id), set()).add(day)
     return out
+
+
+def _wage_days():
+    """The days each project pays a wage for (see _first_project_days) - daily-wage workers with a wage set."""
+    return _first_project_days(Worker.query.filter_by(employment_type="daily_wages").filter(Worker.wage_amount.isnot(None)).all())
+
+
+def _wage_expenses(project, days=None):
+    """A daily-wage worker's cost on this project, computed rather than entered (kohal, 2026-10-20: "for
+    every daily wages worker, admin has entered the daily wage amount... if the worker checks in project 1
+    on day 1,2,3, then the total expense will be = (daily wages*3)") - their day rate times how many days this
+    project pays for (see _first_project_days). Only employment_type == 'daily_wages' workers with a wage_amount
+    set are counted; a salaried worker's attendance isn't project-costed this way."""
+    days = _wage_days() if days is None else days
+    rows = []
+    for (project_id, worker_id), dates in days.items():
+        if project_id != project.id:
+            continue
+        w = db.session.get(Worker, worker_id)
+        amount = (w.wage_amount * len(dates)).quantize(Decimal("0.01"))
+        rows.append({
+            "worker_id": w.id, "worker_name": w.name, "days": len(dates),
+            "wage_amount": float(w.wage_amount), "amount": float(amount),
+        })
+    rows.sort(key=lambda r: r["worker_name"].lower())
+    total = float(sum((Decimal(str(r["amount"])) for r in rows), start=Decimal("0")))
+    return rows, total
+
+
+def _fooding_days():
+    """The days whose food each project carries (kohal, 2026-12-16: "cal total fooding expenses towards a project based on attendance") -
+    daily-wage workers with fooding on, one project a day (see _first_project_days)."""
+    return _first_project_days(Worker.query.filter_by(employment_type="daily_wages", fooding_opt_in=True).all())
 
 
 def _fooding_expenses(project, days=None):
@@ -470,6 +473,7 @@ def _detail(project):
         "fooding_expenses": fooding_expenses,
         "total_fooding_expense": total_fooding_expense,
         "expense_categories": PROJECT_EXPENSE_CATEGORIES,
+        "can_add_expenses": can_add_project_expenses(g.user),
         "stages": project.stage_rows,
         "current_stage_key": project.current_stage_key,
         "pause_reasons": PAUSE_REASONS,
@@ -1326,6 +1330,12 @@ def _tally_or_404(project, expense_id):
     return expense
 
 
+def _expense_keepers_only():
+    """Entering, changing and removing these is the admin's and the accountant's (kohal, 2026-12-16: "admin and accountant can add expenses")."""
+    if not can_add_project_expenses(g.user):
+        abort(403, "Only the admin or accountant can add expenses.")
+
+
 def _json_object():
     payload = request.get_json(silent=True) if request.is_json else None
     if not isinstance(payload, dict):
@@ -1335,6 +1345,7 @@ def _json_object():
 
 @bp.post("/api/projects/<int:project_id>/tally-expenses")
 def add_tally_expense(project_id):
+    _expense_keepers_only()
     project = _project_or_404(project_id)
     amount, account, data, errors = _tally_fields(_json_object())
     if not errors and account and (short := spend_error(account, amount, data["entry_date"])):
@@ -1354,6 +1365,7 @@ def add_tally_expense(project_id):
 
 @bp.patch("/api/projects/<int:project_id>/tally-expenses/<int:expense_id>")
 def update_tally_expense(project_id, expense_id):
+    _expense_keepers_only()
     project = _project_or_404(project_id)
     expense = _tally_or_404(project, expense_id)
     amount, account, data, errors = _tally_fields(_json_object())
@@ -1380,6 +1392,7 @@ def update_tally_expense(project_id, expense_id):
 
 @bp.delete("/api/projects/<int:project_id>/tally-expenses/<int:expense_id>")
 def delete_tally_expense(project_id, expense_id):
+    _expense_keepers_only()
     project = _project_or_404(project_id)
     db.session.delete(_tally_or_404(project, expense_id))          # its one payment goes with it, so the account is credited back
     db.session.commit()

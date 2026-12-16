@@ -310,6 +310,12 @@ def can_manage_cash_purchases(user) -> bool:
     return user.is_admin or user.role_key == "accounts"
 
 
+def can_add_project_expenses(user) -> bool:
+    """Who may enter an expense on a project - transportation, travelling, core cutting and the rest - and change or remove one
+    (kohal, 2026-12-16: "admin and accountant can add expenses"). It can take money out of an account."""
+    return user.is_admin or user.role_key == "accounts"
+
+
 def can_draft_work_plan(user) -> bool:
     """Who may draft tomorrow's work assignments (kohal, 2026-10-19: "Next day work scheduling by project
     manager or by accountant or admin") - a project manager (any of PROJECT_MANAGER_ROLE_KEYS), the

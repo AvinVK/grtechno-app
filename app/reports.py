@@ -20,7 +20,7 @@ from . import report_view
 from .constants import CLOSED_STAGES, OPEN_STAGES, STAGES
 from .extensions import db
 from .models import Attendance, FoodingAccount, Lead, MaterialMovement, Project, ProjectExpense, Worker, WorkerAttendance, settings_for_client
-from .projects import _expenses, _fooding_days, _fooding_expenses, _material_costs, _wage_expenses
+from .projects import _expenses, _fooding_days, _fooding_expenses, _material_costs, _wage_days, _wage_expenses
 from .reference_data import PROJECT_STATUSES
 from .constants import ADHOC_STATUSES
 from .payroll import DAY_RATE_TYPES, _day_by_day, _day_rate_slot_row, _salaried_earned, salaried_month
@@ -375,15 +375,17 @@ def projects_report(year, month, status="all"):
     detail.sort(key=lambda r: (r[0], r[1], r[2]))
 
     attendance_rows, wage_rows, wage_by_project = [], [], Counter()
+    wage_days = _wage_days()              # a day's wage goes to one project, the first checked into (see projects._first_project_days)
     for (pid, _), person in sorted(people.items(), key=lambda kv: (kv[0][0], kv[1]["name"].lower())):
         w = person["worker"]
         days = len(person["days"])
         costed = bool(w and w.employment_type == "daily_wages" and w.wage_amount is not None)     # same rule as a project's own wage cost
-        cost = float((w.wage_amount * days).quantize(Decimal("0.01"))) if costed else None
+        paid = sum(1 for d in wage_days.get((pid, w.id), ()) if first <= d <= last) if costed else 0
+        cost = float((w.wage_amount * paid).quantize(Decimal("0.01"))) if costed else None
         attendance_rows.append([by_id[pid].code, by_id[pid].title, person["name"], CATEGORY_LABEL.get(w.employment_type, "") if w else "",
                                 days, round(person["hours"], 1), float(w.wage_amount) if costed else None, cost])
-        if costed:
-            wage_rows.append([by_id[pid].code, by_id[pid].title, None, "Daily wages", person["name"], f"{days} day{'s' if days != 1 else ''} at {float(w.wage_amount):g}", cost])
+        if costed and paid:
+            wage_rows.append([by_id[pid].code, by_id[pid].title, None, "Daily wages", person["name"], f"{paid} day{'s' if paid != 1 else ''} at {float(w.wage_amount):g}", cost])
             wage_by_project[pid] += cost
     attendance_detail = [[by_id[pid].code, by_id[pid].title, d, person, src, cin, cout, hrs] for pid, d, person, src, cin, cout, hrs in detail]
 
@@ -419,7 +421,7 @@ def projects_report(year, month, status="all"):
     for p in projects:
         month_cost = (material_by_project[p.id] + wage_by_project[p.id] + fooding_by_project[p.id] + commission_by_project[p.id]
                       + other_by_project[p.id])
-        to_date = _material_costs(p)[1] + _wage_expenses(p)[1] + _fooding_expenses(p, fooding_days)[1] + _expenses(p)[1]
+        to_date = _material_costs(p)[1] + _wage_expenses(p, wage_days)[1] + _fooding_expenses(p, fooding_days)[1] + _expenses(p)[1]
         value = float(p.net_amount) if p.net_amount is not None else None
         received = float(p.paid_amount)
         summary_rows.append([p.code, p.title, p.client.name if p.client else "", STATUS_LABEL.get(p.status, p.status),

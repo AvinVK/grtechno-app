@@ -1240,6 +1240,7 @@
     const rows = (data.expenses || []).filter((e) => e.kind === 'expense');
     const accounts = data.payment_accounts || [];
     const categories = data.expense_categories || [];
+    const canAdd = !!data.can_add_expenses;               // the admin and the accountant
 
     function tallyRow(e) {
       const part = (e.payments || [])[0];
@@ -1247,16 +1248,16 @@
         h('span', { class: 'p-main' },
           h('span', { class: 'row-title' }, e.category || e.note),
           h('span', { class: 'row-sub' }, [e.category ? e.note || null : null, e.person_name ? `Paid to ${e.person_name}` : null, fmtDate(e.entry_date), part ? `from ${part.payment_account}` : 'Not from an account'].filter(Boolean).join(' · ')),
-          h('span', { class: 'bill-links' },
+          canAdd ? h('span', { class: 'bill-links' },
             h('button', { type: 'button', class: 'link-btn', onclick: () => openTallySheet(P.id, e, categories, accounts, reload) }, 'Edit'),
-            h('button', { type: 'button', class: 'link-btn', onclick: () => deleteTally(P.id, e, reload, cur) }, 'Delete'))),
+            h('button', { type: 'button', class: 'link-btn', onclick: () => deleteTally(P.id, e, reload, cur) }, 'Delete')) : null),
         h('span', { class: 'row-value' }, money(e.amount, cur)));
     }
 
     return h('section', { class: 'p-section' },
       h('div', { class: 'p-section-head' },
         h('h3', {}, 'Expenses'),
-        h('button', { class: 'btn small', type: 'button', onclick: () => openTallySheet(P.id, null, categories, accounts, reload) }, '+ Add expense')),
+        canAdd ? h('button', { class: 'btn small', type: 'button', onclick: () => openTallySheet(P.id, null, categories, accounts, reload) }, '+ Add expense') : null),
       rows.length
         ? h('ul', { class: 'card-group' }, rows.map(tallyRow))
         : h('p', { class: 'hint' }, 'No expenses added yet.'),

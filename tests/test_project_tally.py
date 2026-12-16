@@ -71,6 +71,20 @@ def test_any_project_takes_an_expense_of_each_category(client, admin_client):
     assert body["expense_categories"] == ["Transportation", "Travelling", "Core cutting", "Misc expenses"]
 
 
+def test_only_the_admin_and_accountant_add_change_or_remove_expenses(app, client, admin_client, accounts_client, manager_client):
+    """kohal, 2026-12-16: "admin and accountant can add expenses"."""
+    pid = make_project(client, admin_client)
+    res = _expense(accounts_client, pid)
+    assert res.status_code == 201, res.get_json()
+    eid = res.get_json()["expenses"][0]["id"]
+    assert accounts_client.get(f"/api/projects/{pid}").get_json()["can_add_expenses"] is True
+    assert _expense(manager_client, pid).status_code == 403
+    assert manager_client.patch(f"/api/projects/{pid}/tally-expenses/{eid}", json={"category": "Travelling", "amount": "1"}).status_code == 403
+    assert manager_client.delete(f"/api/projects/{pid}/tally-expenses/{eid}").status_code == 403
+    with app.app_context():
+        assert ProjectExpense.query.count() == 1
+
+
 def test_an_expense_is_kept_in_the_tally_and_paid_from_its_account(app, client, admin_client):
     pid = make_project(client, admin_client)
     _flag(admin_client, pid)
