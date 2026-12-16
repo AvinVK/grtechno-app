@@ -1,6 +1,7 @@
 """Inventory: materials, their stock/cost, and the stock-in / issue ledger that moves them."""
 
 import io
+import time
 from datetime import date
 from decimal import Decimal
 
@@ -669,6 +670,7 @@ def test_approving_sees_stock_that_arrived_after_the_request_was_made(app, admin
     assert restock.status_code == 201 and restock.get_json()["material"]["stock_qty"] == 16
 
     wid = add_worker(accounts_client)
+    time.sleep(0.05)          # Windows' clock is coarse: without this the approval can get the very same approved_at as the restock
     approve = accounts_client.post(f"/api/inventory/material-requests/{movement_id}/approve", json={
         "quantity": 10, "given_by_worker_id": wid, "transport_mode": "Own vehicle",
     })

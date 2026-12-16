@@ -1130,7 +1130,7 @@
     window.scrollTo(0, 0);
   }
 
-  /* ---------- Expense: daily wages (computed) + Commission (manual entries) - kohal, 2026-10-20: "we go
+  /* ---------- Expense: expenses entered by hand, daily wages and fooding (computed) + Commission - kohal, 2026-10-20: "we go
      to calculating the worker expense for each project... this should show on the expense subtab in
      projects. it should also have commission part which we implemented there. u can remove the commission
      from payment and move that to expense tab". */
@@ -1140,22 +1140,23 @@
     const c = data.client;
     const cur = data.currency;
     const wages = data.wage_expenses || [];
+    const fooding = data.fooding_expenses || [];
     const reload = async () => renderExpense(await api(`/api/projects/${P.id}`));
 
     // kohal, 2026-10-21: "in expense tab of project, there should be total material cost, total daily
     // wages cost should be shown" - same quick-glance summary the Payment tab opens with.
-    const hasTally = P.managed_by_others || (data.expenses || []).some((e) => e.kind === 'expense');
     const expOverview = h('div', { class: 'pay-overview' },
       h('dl', { class: 'pay-overview-grid' },
         h('dt', {}, 'Total material cost'), h('dd', {}, money(data.total_material_cost, cur)),
         h('dt', {}, 'Total daily wages'), h('dd', {}, money(data.total_wage_expense, cur)),
-        hasTally ? h('dt', {}, 'Total expenses') : null, hasTally ? h('dd', {}, money(data.total_tally_expense, cur)) : null));
+        h('dt', {}, 'Total fooding'), h('dd', {}, money(data.total_fooding_expense, cur)),
+        h('dt', {}, 'Total expenses'), h('dd', {}, money(data.total_tally_expense, cur))));
 
     clear(view).append(h('div', { class: 'project-detail' },
       ...projectHead(P, c),
       projectTabs(P.id, 'expense', data.dashboard.can_see_progress),
       expOverview,
-      hasTally ? tallySection(data, reload) : null,
+      tallySection(data, reload),
       h('section', { class: 'p-section' },
         h('div', { class: 'p-section-head' },
           h('h3', {}, 'Daily wages'),
@@ -1167,6 +1168,18 @@
                 h('span', { class: 'row-sub' }, `${plural(w.days, 'day', 'days')} checked in × ${money(w.wage_amount, cur)}`)),
               h('span', { class: 'row-value' }, money(w.amount, cur)))))
           : h('p', { class: 'hint' }, 'No daily-wage worker has checked in here yet.')),
+      // Fooding by attendance (kohal, 2026-12-16): a day's food goes to one project, the first checked into that day.
+      h('section', { class: 'p-section' },
+        h('div', { class: 'p-section-head' },
+          h('h3', {}, 'Fooding'),
+          fooding.length ? h('span', { class: 'p-code' }, money(data.total_fooding_expense, cur)) : null),
+        fooding.length
+          ? h('ul', { class: 'card-group' }, fooding.map((f) => h('li', { class: 'p-row' },
+              h('span', { class: 'p-main' },
+                h('span', { class: 'row-title' }, f.worker_name),
+                h('span', { class: 'row-sub' }, `${plural(f.days, 'day', 'days')} × ${money(f.daily_amount, cur)}`)),
+              h('span', { class: 'row-value' }, money(f.amount, cur)))))
+          : h('p', { class: 'hint' }, 'No fooding counted here yet.')),
       commissionSection(data, reload)));
     window.scrollTo(0, 0);
   }
@@ -1217,42 +1230,45 @@
       rows.length ? h('p', { class: 'pay-summary' }, `Total commission: ${money(data.total_commission, cur)}`) : null);
   }
 
-  /* ---------- Expenses on a project another team runs (kohal, 2026-11-14: "a flag in more details which ... will give a tab of
-     'add expense' in expenses tab ... he wants to keep a tally of expenses"): what it was for, who it was paid to, how much, the day,
-     and - when picked - the account it came from, which makes it a debit there in Accounts. app/projects.py add_tally_expense. */
+  /* ---------- Expenses entered by hand (kohal, 2026-11-14, on every project since 2026-12-16): which kind (transportation, travelling,
+     core cutting, misc), what it was for, who it was paid to, how much, the day, and - when picked - the account it came from, which makes it
+     a debit there in Accounts. app/projects.py add_tally_expense. */
 
   function tallySection(data, reload) {
     const P = data.project;
     const cur = data.currency;
     const rows = (data.expenses || []).filter((e) => e.kind === 'expense');
     const accounts = data.payment_accounts || [];
+    const categories = data.expense_categories || [];
+    const canAdd = !!data.can_add_expenses;               // the admin and the accountant
 
     function tallyRow(e) {
       const part = (e.payments || [])[0];
       return h('li', { class: 'p-row' },
         h('span', { class: 'p-main' },
-          h('span', { class: 'row-title' }, e.note),
-          h('span', { class: 'row-sub' }, [e.person_name ? `Paid to ${e.person_name}` : null, fmtDate(e.entry_date), part ? `from ${part.payment_account}` : 'Not from an account'].filter(Boolean).join(' · ')),
-          h('span', { class: 'bill-links' },
-            h('button', { type: 'button', class: 'link-btn', onclick: () => openTallySheet(P.id, e, accounts, reload) }, 'Edit'),
-            h('button', { type: 'button', class: 'link-btn', onclick: () => deleteTally(P.id, e, reload, cur) }, 'Delete'))),
+          h('span', { class: 'row-title' }, e.category || e.note),
+          h('span', { class: 'row-sub' }, [e.category ? e.note || null : null, e.person_name ? `Paid to ${e.person_name}` : null, fmtDate(e.entry_date), part ? `from ${part.payment_account}` : 'Not from an account'].filter(Boolean).join(' · ')),
+          canAdd ? h('span', { class: 'bill-links' },
+            h('button', { type: 'button', class: 'link-btn', onclick: () => openTallySheet(P.id, e, categories, accounts, reload) }, 'Edit'),
+            h('button', { type: 'button', class: 'link-btn', onclick: () => deleteTally(P.id, e, reload, cur) }, 'Delete')) : null),
         h('span', { class: 'row-value' }, money(e.amount, cur)));
     }
 
     return h('section', { class: 'p-section' },
       h('div', { class: 'p-section-head' },
         h('h3', {}, 'Expenses'),
-        P.managed_by_others ? h('button', { class: 'btn small', type: 'button', onclick: () => openTallySheet(P.id, null, accounts, reload) }, '+ Add expense') : null),
+        canAdd ? h('button', { class: 'btn small', type: 'button', onclick: () => openTallySheet(P.id, null, categories, accounts, reload) }, '+ Add expense') : null),
       rows.length
         ? h('ul', { class: 'card-group' }, rows.map(tallyRow))
         : h('p', { class: 'hint' }, 'No expenses added yet.'),
       rows.length ? h('p', { class: 'pay-summary' }, `Total expenses: ${money(data.total_tally_expense, cur)}`) : null);
   }
 
-  function openTallySheet(projectId, expense, accounts, reload) {
+  function openTallySheet(projectId, expense, categories, accounts, reload) {
     const isNew = !expense;
     const overlay = h('div', { class: 'confirm-overlay sheet-overlay' });
-    const noteInput = h('input', { type: 'text', maxlength: 300, autocomplete: 'off', placeholder: 'e.g. Tiles for the site office', value: expense ? expense.note : '' });
+    const categorySel = selectField(categories.map((c) => ({ value: c, label: c })), expense ? expense.category : '', { title: 'Category', placeholder: 'Choose a category' });
+    const noteInput = h('input', { type: 'text', maxlength: 300, autocomplete: 'off', placeholder: 'e.g. Cores for the hydrant line', value: expense ? expense.note : '' });
     const paidTo = h('input', { type: 'text', maxlength: 120, autocomplete: 'off', placeholder: 'Optional', value: expense ? expense.person_name : '' });
     const amountInput = h('input', { type: 'number', min: '1', step: 'any', inputmode: 'decimal', value: expense ? expense.amount : '' });
     const dateInput = dateField(expense ? expense.entry_date : todayIsoLocal(), { placeholder: 'Date', clearable: false });
@@ -1264,7 +1280,8 @@
     const cancelBtn = h('button', { class: 'btn', type: 'button' }, 'Cancel');
     const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, isNew ? 'Add expense' : 'Save');
     const form = h('form', { novalidate: true },
-      field('note', 'What was it for', noteInput),
+      field('category', 'Category', categorySel),
+      field('note', 'What was it for', noteInput, { hint: 'Needed for Misc expenses.' }),
       field('amount', 'Amount', amountInput),
       field('person_name', 'Paid to', paidTo),
       field('entry_date', 'Date', dateInput),
@@ -1279,7 +1296,7 @@
       saveBtn.disabled = true;
       errEl.textContent = '';
       showFieldErrors(form, {});
-      const body = { note: noteInput.value, person_name: paidTo.value, amount: amountInput.value, entry_date: dateInput.value, payment_account: accountSel.value };
+      const body = { category: categorySel.value, note: noteInput.value, person_name: paidTo.value, amount: amountInput.value, entry_date: dateInput.value, payment_account: accountSel.value };
       try {
         if (isNew) await api(`/api/projects/${projectId}/tally-expenses`, { method: 'POST', body });
         else await api(`/api/projects/${projectId}/tally-expenses/${expense.id}`, { method: 'PATCH', body });
@@ -1294,12 +1311,11 @@
     overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': isNew ? 'Add expense' : 'Edit expense' },
       h('h2', {}, isNew ? 'Add expense' : 'Edit expense'), form));
     document.body.append(overlay);
-    noteInput.focus();
   }
 
   async function deleteTally(projectId, expense, reload, cur) {
     const part = (expense.payments || [])[0];
-    const ok = await confirm(`Remove the ${money(expense.amount, cur)} expense "${expense.note}"?${part ? ` The money goes back to ${part.payment_account} in Accounts.` : ''}`,
+    const ok = await confirm(`Remove the ${money(expense.amount, cur)} expense "${expense.category || expense.note}"?${part ? ` The money goes back to ${part.payment_account} in Accounts.` : ''}`,
       { ok: 'Delete', danger: true, title: 'Delete expense' });
     if (!ok) return;
     try {
@@ -1496,7 +1512,7 @@
           field('status', 'Status', statusSel),
           managerSel ? field('manager_code', 'Project manager', managerSel) : null),
         canSetOthers ? h('div', { class: 'toggle-row' }, h('span', {}, 'Run by another team?'), othersSwitch) : null,
-        canSetOthers ? h('p', { class: 'hint' }, 'Switch on for a project another team looks after and you only pay for. Material requests and returns are turned off, and the Expense tab lets you add expenses to keep a tally.') : null),
+        canSetOthers ? h('p', { class: 'hint' }, 'Switch on for a project another team looks after and you only pay for. Material requests and returns are turned off.') : null),
       h('section', { class: 'p-section' },
         h('h3', {}, 'Work order'),
         h('div', { class: 'form-grid' },

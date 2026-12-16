@@ -662,8 +662,8 @@ class ProjectExpense(db.Model):
     are then only a record of what share of the project's amount it came to at the time (0 when the project had no amount).
     Older entries were typed as a percent of the negotiated amount, snapshotted the same way.
 
-    kind "expense" (kohal, 2026-11-14) is a plain expense on a project another team runs (Project.managed_by_others): `note` says what it
-    was for, `person_name` who it was paid to (optional), percent and basis_amount are 0, and it is paid in full the day it is entered -
+    kind "expense" (kohal, 2026-11-14) is a plain expense on a project - at first only one another team runs, on every project since
+    2026-12-16: `category` says which kind, `note` what it was for, `person_name` who it was paid to (optional), percent and basis_amount are 0, and it is paid in full the day it is entered -
     from an account when one is picked, as a single CommissionPayment, so it shows as a debit in Accounts."""
 
     __tablename__ = "project_expenses"
@@ -680,6 +680,8 @@ class ProjectExpense(db.Model):
     amount = db.Column(db.Numeric(14, 2), nullable=False)
     entry_date = db.Column(db.Date, nullable=False)
     note = db.Column(db.Text, nullable=False, default="", server_default="")
+    # Which kind of plain expense (kohal, 2026-12-16: constants.PROJECT_EXPENSE_CATEGORIES) - empty on a commission and on an older expense.
+    category = db.Column(db.String(40), nullable=False, default="", server_default="")
     created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
@@ -693,7 +695,7 @@ class ProjectExpense(db.Model):
             "project_id": self.project_id, "project_code": self.project.code, "project_title": self.project.title,
             "worker_id": self.worker_id, "worker_name": self.given_to or None, "person_name": self.person_name,
             "percent": float(self.percent), "basis_amount": float(self.basis_amount), "amount": float(self.amount),
-            "entry_date": self.entry_date.isoformat(), "note": self.note,
+            "entry_date": self.entry_date.isoformat(), "note": self.note, "category": self.category,
             "created_by_name": self.created_by.name if self.created_by else None,
             "paid": float(self.paid_total), "remaining": float(self.amount - self.paid_total),
             "payments": [p.to_dict() for p in sorted(self.payments, key=lambda p: (p.paid_date, p.id))],

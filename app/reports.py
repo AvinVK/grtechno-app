@@ -16,9 +16,11 @@ from decimal import Decimal
 
 from flask import Blueprint, Response, abort, g, jsonify, render_template, request
 
+from . import report_view
 from .constants import CLOSED_STAGES, OPEN_STAGES, STAGES
-from .models import Attendance, Lead, MaterialMovement, Project, ProjectExpense, Worker, WorkerAttendance, settings_for_client
-from .projects import _expenses, _material_costs, _wage_expenses
+from .extensions import db
+from .models import Attendance, FoodingAccount, Lead, MaterialMovement, Project, ProjectExpense, Worker, WorkerAttendance, settings_for_client
+from .projects import _expenses, _fooding_days, _fooding_expenses, _material_costs, _wage_days, _wage_expenses
 from .reference_data import PROJECT_STATUSES
 from .constants import ADHOC_STATUSES
 from .payroll import DAY_RATE_TYPES, _day_by_day, _day_rate_slot_row, _salaried_earned, salaried_month
@@ -319,7 +321,7 @@ PROJECT_STATUS_OPTIONS = [{"value": "all", "label": "All"}] + [
 
 def projects_report(year, month, status="all"):
     """Every project (of the chosen status) with what went into it in the month: material issued (net of returns),
-    who was there and for how long, daily-wage cost, commission and other expenses - the same figures a project's own
+    who was there and for how long, daily-wage cost, their fooding, commission and other expenses - the same figures a project's own
     Materials, Team and Expense tabs show, cut to the month, with the totals to date alongside. Sheets are sorted by
     project so each project's rows sit together, and have filter buttons to pick one."""
     cur = settings_for_client()["currency"]
@@ -373,17 +375,31 @@ def projects_report(year, month, status="all"):
     detail.sort(key=lambda r: (r[0], r[1], r[2]))
 
     attendance_rows, wage_rows, wage_by_project = [], [], Counter()
+    wage_days = _wage_days()              # a day's wage goes to one project, the first checked into (see projects._first_project_days)
     for (pid, _), person in sorted(people.items(), key=lambda kv: (kv[0][0], kv[1]["name"].lower())):
         w = person["worker"]
         days = len(person["days"])
         costed = bool(w and w.employment_type == "daily_wages" and w.wage_amount is not None)     # same rule as a project's own wage cost
-        cost = float((w.wage_amount * days).quantize(Decimal("0.01"))) if costed else None
+        paid = sum(1 for d in wage_days.get((pid, w.id), ()) if first <= d <= last) if costed else 0
+        cost = float((w.wage_amount * paid).quantize(Decimal("0.01"))) if costed else None
         attendance_rows.append([by_id[pid].code, by_id[pid].title, person["name"], CATEGORY_LABEL.get(w.employment_type, "") if w else "",
                                 days, round(person["hours"], 1), float(w.wage_amount) if costed else None, cost])
-        if costed:
-            wage_rows.append([by_id[pid].code, by_id[pid].title, None, "Daily wages", person["name"], f"{days} day{'s' if days != 1 else ''} at {float(w.wage_amount):g}", cost])
+        if costed and paid:
+            wage_rows.append([by_id[pid].code, by_id[pid].title, None, "Daily wages", person["name"], f"{paid} day{'s' if paid != 1 else ''} at {float(w.wage_amount):g}", cost])
             wage_by_project[pid] += cost
     attendance_detail = [[by_id[pid].code, by_id[pid].title, d, person, src, cin, cout, hrs] for pid, d, person, src, cin, cout, hrs in detail]
+
+    # Fooding for the days worked, by the same rule as a project's Expense tab (one project a day - see projects._fooding_days).
+    fooding_days = _fooding_days()
+    fooding_by_project = Counter()
+    for (pid, worker_id), dates in fooding_days.items():
+        this_month = [d for d in dates if first <= d <= last]
+        if pid not in by_id or not this_month:
+            continue
+        amount = float(FoodingAccount.DAILY_AMOUNT * len(this_month))
+        fooding_by_project[pid] += amount
+        wage_rows.append([by_id[pid].code, by_id[pid].title, None, "Fooding", db.session.get(Worker, worker_id).name,
+                          f"{len(this_month)} day{'s' if len(this_month) != 1 else ''} at {float(FoodingAccount.DAILY_AMOUNT):g}", amount])
 
     # Commission and any other money paid out of the project, entered on its Expense tab.
     exps = (ProjectExpense.query.filter(ProjectExpense.project_id.in_(ids), ProjectExpense.entry_date >= first, ProjectExpense.entry_date <= last)
@@ -397,26 +413,28 @@ def projects_report(year, month, status="all"):
         commission_by_project[e.project_id] += float(e.amount)
     for e in other:
         other_by_project[e.project_id] += float(e.amount)
-    expense_rows = sorted(wage_rows + [[by_id[e.project_id].code, by_id[e.project_id].title, e.entry_date, e.kind.replace("_", " ").title(),
+    expense_rows = sorted(wage_rows + [[by_id[e.project_id].code, by_id[e.project_id].title, e.entry_date, e.category or e.kind.replace("_", " ").title(),
                                          e.worker.name if e.worker else e.person_name, e.note, float(e.amount)] for e in other], key=lambda r: (r[0], str(r[2] or "")))
 
     # One line per project: what it is worth and has received, what went into it this month, and the cost to date.
     summary_rows = []
     for p in projects:
-        month_cost = material_by_project[p.id] + wage_by_project[p.id] + commission_by_project[p.id] + other_by_project[p.id]
-        to_date = _material_costs(p)[1] + _wage_expenses(p)[1] + _expenses(p)[1]
+        month_cost = (material_by_project[p.id] + wage_by_project[p.id] + fooding_by_project[p.id] + commission_by_project[p.id]
+                      + other_by_project[p.id])
+        to_date = _material_costs(p)[1] + _wage_expenses(p, wage_days)[1] + _fooding_expenses(p, fooding_days)[1] + _expenses(p)[1]
         value = float(p.net_amount) if p.net_amount is not None else None
         received = float(p.paid_amount)
         summary_rows.append([p.code, p.title, p.client.name if p.client else "", STATUS_LABEL.get(p.status, p.status),
                              p.manager.name if p.manager else "", value, received, round(value - received, 2) if value is not None else None,
-                             round(material_by_project[p.id], 2), round(wage_by_project[p.id], 2), round(commission_by_project[p.id], 2),
+                             round(material_by_project[p.id], 2), round(wage_by_project[p.id], 2), round(fooding_by_project[p.id], 2),
+                             round(commission_by_project[p.id], 2),
                              round(other_by_project[p.id], 2), round(month_cost, 2), round(to_date, 2)])
-    totals = ["Total", None, None, None, None, None, None, None] + [round(sum(r[i] for r in summary_rows), 2) for i in range(8, 14)]
+    totals = ["Total", None, None, None, None, None, None, None] + [round(sum(r[i] for r in summary_rows), 2) for i in range(8, 15)]
     status_label = next(o["label"] for o in PROJECT_STATUS_OPTIONS if o["value"] == status)
     head = [["Projects report", None], ["Month", label], ["Project status", status_label], ["Projects included", len(projects)],
             ["Generated", today_local()], [None, None]]
     table_header = ["Project", "Title", "Client", "Status", "Manager", f"Value ({cur})", f"Received to date ({cur})", f"Still to receive ({cur})",
-                    f"Materials in {label} ({cur})", f"Daily wages in {label} ({cur})", f"Commission in {label} ({cur})",
+                    f"Materials in {label} ({cur})", f"Daily wages in {label} ({cur})", f"Fooding in {label} ({cur})", f"Commission in {label} ({cur})",
                     f"Other expenses in {label} ({cur})", f"Total cost in {label} ({cur})", f"Cost to date, all time ({cur})"]
     rows = head + [table_header] + summary_rows + [totals]
 
@@ -478,7 +496,7 @@ REPORTS = {
               "build": leads_report},
     "payroll": {"title": "Payroll and wages", "about": "Daily wages and salaried employees: earned, paid and still due, attendance, and every payment made.",
                 "build": payroll_report},
-    "projects": {"title": "Projects", "about": "For each project: material used, attendance and daily wages, other expenses and commission, with totals to date.",
+    "projects": {"title": "Projects", "about": "For each project: material used, attendance, daily wages and fooding, other expenses and commission, with totals to date.",
                  "build": projects_report, "filters": [{"key": "status", "label": "Project status", "options": PROJECT_STATUS_OPTIONS}]},
     "expenses": {"title": "Expenses", "about": "What was spent on each expense type - office, travelling, fooding, stationery, bank EMI and the rest - with every entry and the account it was paid from.",
                  "build": _expenses_report, "filters": [{"key": "head", "label": "Expense type", "options": HEAD_OPTIONS}]},
@@ -520,6 +538,28 @@ def transactions_view():
     return jsonify(transactions_report.report(request.args))
 
 
+def _picked(report):
+    """The month and filters asked for, for a report picked by month."""
+    year, month = _month_or_default(request.args.get("month"))
+    chosen = {}
+    for f in report.get("filters", []):                         # each filter is optional (first option) but never a guess
+        value = request.args.get(f["key"]) or f["options"][0]["value"]
+        if value not in {o["value"] for o in f["options"]}:
+            abort(422, f"Pick a valid {f['label'].lower()}")
+        chosen[f["key"]] = value
+    return year, month, chosen
+
+
+@bp.get("/api/reports/<name>/view")
+def month_view(name):
+    """A monthly report as shown on the Reports page - the same sheets as its Excel file (see app/report_view.py)."""
+    report = REPORTS.get(name)
+    if report is None or report.get("range"):                   # Inventory and Transactions have views of their own
+        abort(404)
+    year, month, chosen = _picked(report)
+    return jsonify(sheets=report_view.view(name, report["build"](year, month, **chosen), settings_for_client()["currency"]))
+
+
 @bp.get("/api/reports/<name>")
 def download(name):
     report = REPORTS.get(name)
@@ -533,13 +573,7 @@ def download(name):
                 "Content-Disposition": f'attachment; filename="{report["filename"](request.args, "pdf")}"', "Cache-Control": "no-store"})
         return Response(build_workbook(report["build"](request.args)), mimetype=XLSX_TYPE, headers={
             "Content-Disposition": f'attachment; filename="{report["filename"](request.args)}"', "Cache-Control": "no-store"})
-    year, month = _month_or_default(request.args.get("month"))
-    chosen = {}
-    for f in report.get("filters", []):                         # each filter is optional (first option) but never a guess
-        value = request.args.get(f["key"]) or f["options"][0]["value"]
-        if value not in {o["value"] for o in f["options"]}:
-            abort(422, f"Pick a valid {f['label'].lower()}")
-        chosen[f["key"]] = value
+    year, month, chosen = _picked(report)
     data = build_workbook(report["build"](year, month, **chosen))
     suffix = "".join(f"-{v}" for k, v in chosen.items() if v != "all")
     filename = f"{report['title'].lower().replace(' ', '-')}-report-{year}-{month:02d}{suffix}.xlsx"

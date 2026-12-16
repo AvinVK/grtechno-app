@@ -251,12 +251,12 @@ def test_the_projects_report_covers_materials_attendance_expenses_and_commission
 
     rows = _project_rows(wb)
     a = rows["Plant A"]
-    # value, received, still to receive, then this month: materials 200 - 40 returned, wages 3 days x 500, commission, food, total
+    # value, received, still to receive, then this month: materials 200 - 40 returned, wages 3 days x 500, fooding (not switched on), commission, food, total
     assert a[3] == "Running" and a[5] == 100000 and a[6] == 40000 and a[7] == 60000
-    assert a[8] == 160 and a[9] == 1500 and a[10] == 5000 and a[11] == 300 and a[12] == 6960
-    assert a[13] == 7460                                           # to date adds September's 25 bags (500) to everything above
+    assert a[8] == 160 and a[9] == 1500 and a[10] == 0 and a[11] == 5000 and a[12] == 300 and a[13] == 6960
+    assert a[14] == 7460                                           # to date adds September's 25 bags (500) to everything above
     b = rows["Plant B"]
-    assert b[3] == "Completed" and b[8] == 100 and b[12] == 100 and b[5] is None
+    assert b[3] == "Completed" and b[8] == 100 and b[13] == 100 and b[5] is None
 
     materials = [[c.value for c in r] for r in wb["Materials used"].iter_rows(min_row=2)]
     assert [(m[0], m[4], m[5], m[8]) for m in materials] == [("PRJ-0001", "Issued", 10, 200), ("PRJ-0001", "Returned", 2, -40), ("PRJ-0002", "Issued", 5, 100)]
@@ -300,4 +300,4 @@ def test_a_month_with_nothing_still_downloads_for_projects(app, admin_client):
     _seed_projects(app)
     wb = _read(admin_client.get("/api/reports/projects?month=2020-01").data)
     assert wb["Materials used"].max_row == 1 and wb["Commission"].max_row == 1
-    assert all(r[12] == 0 for r in _project_rows(wb).values())
+    assert all(r[13] == 0 for r in _project_rows(wb).values())
