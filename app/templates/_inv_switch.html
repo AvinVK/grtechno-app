@@ -1,0 +1,10 @@
+{# Materials | Tools & equipment, at the top of both pages (kohal, 2026-12-18: tools live inside Inventory, not as a tile on Me). Only for someone
+   who has both; `active` is "materials" or "tools". #}
+{% macro inv_switch(active) -%}
+{% if tools_tab and nav_modules|selectattr('key', 'equalto', 'inventory')|list %}
+<div class="seg-switch" role="group" aria-label="Inventory or tools">
+  <a href="{{ url_for('inventory.page') }}"{% if active == 'materials' %} aria-current="page"{% endif %}>Materials</a>
+  <a href="{{ url_for('tools.page') }}"{% if active == 'tools' %} aria-current="page"{% endif %}>Tools &amp; equipment</a>
+</div>
+{% endif %}
+{%- endmacro %}

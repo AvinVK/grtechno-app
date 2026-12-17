@@ -41,7 +41,7 @@ ROLES = [
 ROLE_MODULES = {
     "sales_field": ["leads", "attendance"],
     "sales_office": ["leads", "attendance"],
-    "project_manager": ["projects", "attendance", "workplan", "inventory"],
+    "project_manager": ["projects", "attendance", "workplan", "inventory", "tools"],
     "supervisor": ["projects", "attendance"],
     "accounts": ["clients", "projects", "inventory", "users", "workforce", "attendance", "workplan"],
     "sub_admin": ["clients", "projects", "attendance"],
@@ -71,13 +71,14 @@ NEW_MODULES = [
     ("attendance", "Attendance", "attendance", "/attendance", 4),
     ("inventory", "Inventory", "material", "/inventory", 5),
     ("workplan", "Work plan and announcements", "schedule", "/workplan", 6),
+    ("tools", "Tools & equipment", "tools", "/tools", 7),
     # Not a tile - see Module.in_nav. A permission gate for the Me hub's own "Manage" section instead
     # (_me_links.html), same pages the admin could already always open.
     ("users", "Users & roles", "user", "/users", 90),
     ("workforce", "Employee management", "manpower", "/workforce", 91),
 ]
 
-NAV_HIDDEN_MODULES = {"users", "workforce"}
+NAV_HIDDEN_MODULES = {"users", "workforce", "tools"}   # tools: inside the Inventory tab (kohal, 2026-12-18)
 
 # Modules that are admin-only regardless of role_modules (check_module() refuses everyone else, even a
 # role with its own row there). Inventory had no roles defined for it at first and lived here; now that

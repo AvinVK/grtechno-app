@@ -14,6 +14,8 @@
 {% endblock %}
 
 {% block content %}
+{% from "_inv_switch.html" import inv_switch with context %}
+{{ inv_switch('materials') }}
 <main id="view" class="view" tabindex="-1"><p class="loading">Loading inventory…</p></main>
 <script src="{{ asset('js/inventory.js') }}" defer></script>
 {% endblock %}

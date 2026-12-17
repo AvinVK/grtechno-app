@@ -31,7 +31,7 @@ from sqlalchemy import true
 from .constants import ON_CREDIT, PAYMENT_ACCOUNTS
 from .extensions import db
 from .models import (
-    AccountOpening, AccountTransfer, Activity, AdminPurchase, CashPurchase, CommissionPayment, CashTopup, PetrolPayout, SalaryAdvance, SupplierPayment, FoodingEntry, Lead, MaterialMovement, PetrolEntry, Project, ProjectPayment, User, WorkerPayment, settings_for_client,
+    AccountOpening, AccountTransfer, Activity, AdminPurchase, CashPurchase, CommissionPayment, CashTopup, PetrolPayout, SalaryAdvance, SupplierPayment, ToolEntry, FoodingEntry, Lead, MaterialMovement, PetrolEntry, Project, ProjectPayment, User, WorkerPayment, settings_for_client,
 )
 from .timeutil import to_local, today_local
 from .validation import Fields, api_errors, parse_money
@@ -183,6 +183,12 @@ def _all_rows(account):
         rows.append(_row("debit", p.entry_date, p.amount, "Material purchase" if p.category == "material" else (p.expense_head or "Other expense"),
                          p.supplier, p.material_name, requested_by=p.created_by.name if p.created_by else None, account=p.payment_account,
                          at=p.created_at))
+
+    # Tools and equipment the admin bought from a bank account; a project manager's came out of their cash, already counted when it was given.
+    for t in ToolEntry.query.filter(ToolEntry.kind == "purchase", ToolEntry.status == "approved", on(ToolEntry.payment_account), ToolEntry.payment_account != "").all():
+        rows.append(_row("debit", t.entry_date, t.amount, "Tools & equipment", t.supplier, f"{t.tool.name} x {t.qty}",
+                         requested_by=t.created_by.name if t.created_by else None, approved_by=_name(t.approved_by_code), account=t.payment_account,
+                         at=t.approved_at or t.created_at))
 
     # A part paid out of someone's allocated cash is not money of its own: it was counted when the cash was given (app/project_cash.py).
     from_cash = db.session.query(CashPurchase.commission_payment_id).filter(CashPurchase.commission_payment_id.isnot(None))
