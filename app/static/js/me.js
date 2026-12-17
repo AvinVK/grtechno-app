@@ -432,11 +432,13 @@
   function entryRow(e, cur, onChanged) {
     const sub = [fmtDate(e.entry_date), e.quantity != null ? `${e.quantity} ${e.unit || ''}`.trim() : null,
       e.gst_percent ? `incl. ${e.gst_percent}% GST` : null, e.supplier || null, e.note || null].filter(Boolean).join(' · ');
+    const kind = e.project_code ? `Project expense · ${e.project_code}`
+      : e.category === 'material' ? (e.stocked ? 'Material \u00b7 in stock' : 'Material') : 'Other expenses';
     return h('li', { class: 'p-row' },
       h('span', { class: `chip ${STATUS_CLASS[e.status]}` }, STATUS_LABEL[e.status]),
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, e.material_name),
-        h('span', { class: 'row-sub' }, [e.category === 'material' ? (e.stocked ? 'Material \u00b7 in stock' : 'Material') : 'Other expenses', e.store_name, sub].filter(Boolean).join(' \u00b7 ')),
+        h('span', { class: 'row-sub' }, [kind, e.store_name, sub].filter(Boolean).join(' \u00b7 ')),
         h('span', { class: 'bill-links' }, billControl(e, onChanged))),
       h('span', { class: 'row-value' }, money(e.amount, cur)));
   }

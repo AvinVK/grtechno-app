@@ -698,6 +698,7 @@ class ProjectExpense(db.Model):
             "entry_date": self.entry_date.isoformat(), "note": self.note, "category": self.category,
             "created_by_name": self.created_by.name if self.created_by else None,
             "paid": float(self.paid_total), "remaining": float(self.amount - self.paid_total),
+            "cash_from": _cash_from(CashPurchase.project_expense_id, self.id),
             "payments": [p.to_dict() for p in sorted(self.payments, key=lambda p: (p.paid_date, p.id))],
         }
 
@@ -732,7 +733,14 @@ class CommissionPayment(db.Model):
     def to_dict(self) -> dict:
         return {"id": self.id, "amount": float(self.amount), "paid_date": self.paid_date.isoformat(),
                 "payment_account": self.payment_account, "note": self.note,
+                "cash_from": _cash_from(CashPurchase.commission_payment_id, self.id),
                 "created_by_name": self.created_by.name if self.created_by else None}
+
+
+def _cash_from(column, value):
+    """Whose allocated cash paid for this expense or commission part (app/project_cash.py), or None."""
+    row = CashPurchase.query.filter(column == value, CashPurchase.status == "approved").first()
+    return row.account.worker.name if row else None
 
 
 class LeadDocument(db.Model):
@@ -1281,6 +1289,14 @@ class CashPurchase(db.Model):
     movement_id = db.Column(db.Integer, nullable=True)
     # A material purchase: the store it is stocked into once approved (kohal, 2026-12-13). Empty for other expenses.
     store_id = db.Column(db.Integer, db.ForeignKey("stores.id"), nullable=True)
+    # A project expense, or part of a commission, paid out of this person's cash (kohal, 2026-12-16 - app/project_cash.py): which project,
+    # which commission when it is a part of one, and - once approved - what was written on the project. Plain ids, like movement_id.
+    project_id = db.Column(db.Integer, nullable=True)
+    commission_id = db.Column(db.Integer, nullable=True)
+    project_expense_id = db.Column(db.Integer, nullable=True)
+    commission_payment_id = db.Column(db.Integer, nullable=True)
+    expense_category = db.Column(db.String(40), nullable=False, default="", server_default="")
+    paid_to = db.Column(db.String(120), nullable=False, default="", server_default="")
     created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     status = db.Column(db.String(10), nullable=False, default="pending", server_default="pending")
@@ -1293,8 +1309,11 @@ class CashPurchase(db.Model):
     approved_by = db.relationship("User", foreign_keys=[approved_by_code])
 
     def to_dict(self) -> dict:
+        project = db.session.get(Project, self.project_id) if self.project_id else None
         return {
             "store_id": self.store_id, "store_name": self.store.name if self.store else None,
+            "project_id": self.project_id, "project_code": project.code if project else None,
+            "project_title": project.title if project else None, "commission_id": self.commission_id, "paid_to": self.paid_to,
             "id": self.id, "worker_id": self.account.worker_id, "worker_name": self.account.worker.name,
             "entry_date": self.entry_date.isoformat(), "material_name": self.material_name,
             "quantity": float(self.quantity) if self.quantity is not None else None, "unit": self.unit,

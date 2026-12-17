@@ -70,6 +70,12 @@
       try { running = await api('/api/projects/running-today'); } catch (err) { running = null; }
     }
     if (filter.kind === 'running' && !running) filter.kind = 'normal';
+    // "Expense approval" (kohal, 2026-12-16), a chip beside All: the projects with an expense waiting on the admin, who alone sees it.
+    let approvals = null;
+    if (data.can_approve_expenses) {
+      try { approvals = await api('/api/projects/expense-approvals'); } catch (err) { approvals = null; }
+    }
+    if (filter.status === 'approvals' && !approvals) filter.status = '';
 
     const wrap = h('div', {});
     const kindTabs = h('div', { class: 'stage-filter', role: 'group', 'aria-label': 'Kind of project' });
@@ -96,11 +102,15 @@
       value: filter.q, oninput: (e) => { filter.q = e.target.value; refresh(); },
     });
 
+    const toApprove = () => approvals.projects.filter((p) => !!p.is_adhoc === (filter.kind === 'adhoc'));
+    const matches = (p, q) => !q || [p.title, p.client_name, p.code, p.work_category].some((v) => (v || '').toLowerCase().includes(q));
+
     function renderChips() {
       clear(chips);
       chips.hidden = isRunning();
       search.hidden = isRunning();
       const options = [['', 'All', ofKind().length],
+        ...(approvals ? [['approvals', 'Expense approval', toApprove().reduce((n, p) => n + p.waiting, 0)]] : []),
         ...statusList().map((s) => [s, STATUS[s][0], ofKind().filter((p) => p.status === s).length])];
       for (const [value, label, n] of options) {
         chips.append(h('button', {
@@ -111,13 +121,13 @@
     }
 
     // Tiled by status, then a chevron - or, when the project has a progress value, a small bar instead.
-    function projectRow(p, extra = null) {
+    function projectRow(p, extra = null, href = `#p${p.id}`) {
       const side = p.progress != null
         ? h('span', { class: 'p-side' },
             h('span', { class: 'p-progress-pct' }, `${Math.round(p.progress)}%`),
             h('span', { class: 'p-progress-bar' }, h('i', { style: `width:${Math.max(0, Math.min(100, p.progress))}%` })))
         : h('span', { class: 'row-chevron', 'aria-hidden': 'true' }, '›');
-      return h('li', {}, h('a', { class: 'p-row', href: `#p${p.id}` },
+      return h('li', {}, h('a', { class: 'p-row', href },
         h('span', { class: 'p-tile', 'data-status': p.status, 'aria-hidden': 'true' }, (p.title[0] || '?').toUpperCase()),
         h('span', { class: 'p-main' },
           h('span', { class: 'row-title' }, p.title),
@@ -148,12 +158,26 @@
       results.append(h('ul', { class: 'card-group rows' }, running.projects.map((p) => projectRow(p, onSite(p)))));
     }
 
+    function showApprovals() {
+      const items = toApprove().filter((p) => matches(p, filter.q.trim().toLowerCase()));
+      count.textContent = `${plural(items.length, 'project', 'projects')} waiting for your approval`;
+      clear(results);
+      if (!items.length) {
+        results.append(h('p', { class: 'empty-state' }, toApprove().length ? 'No projects match this search.' : 'No project expense is waiting for approval.'));
+        return;
+      }
+      results.append(h('ul', { class: 'card-group rows' }, items.map((p) => projectRow(p,
+        h('span', { class: 'row-sub on-site' }, h('b', { class: 'chip chip-today' }, plural(p.waiting, 'approval', 'approvals')),
+          ` needed \u00b7 ${money(p.waiting_total, cur)}`), `#p${p.id}/expense`))));
+    }
+
     function refresh() {
       if (isRunning()) { showRunning(); return; }
+      if (filter.status === 'approvals') { showApprovals(); return; }
       const q = filter.q.trim().toLowerCase();
       const items = ofKind().filter((p) => {
         if (filter.status && p.status !== filter.status) return false;
-        return !q || [p.title, p.client_name, p.code, p.work_category].some((v) => (v || '').toLowerCase().includes(q));
+        return matches(p, q);
       });
       count.textContent = plural(items.length, 'project', 'projects');
       clear(results);
@@ -171,7 +195,7 @@
         items: items.filter((p) => p.status === s) }));
       groups.filter((g) => g.items.length).forEach((g) => results.append(h('section', { class: 'p-group lead-group' },
         h('h3', { class: 'group-head' }, g.label, h('span', { class: 'group-count' }, g.items.length)),
-        h('ul', { class: 'card-group rows' }, g.items.map(projectRow)))));
+        h('ul', { class: 'card-group rows' }, g.items.map((p) => projectRow(p))))));
     }
 
     wrap.append(
@@ -1150,12 +1174,15 @@
         h('dt', {}, 'Total material cost'), h('dd', {}, money(data.total_material_cost, cur)),
         h('dt', {}, 'Total daily wages'), h('dd', {}, money(data.total_wage_expense, cur)),
         h('dt', {}, 'Total fooding'), h('dd', {}, money(data.total_fooding_expense, cur)),
-        h('dt', {}, 'Total expenses'), h('dd', {}, money(data.total_tally_expense, cur))));
+        h('dt', {}, 'Total other expenses'), h('dd', {}, money(data.total_tally_expense, cur)),
+        h('dt', {}, 'Total commission'), h('dd', {}, money(data.total_commission, cur)),
+        h('dt', { class: 'is-total' }, 'Total expense cost'), h('dd', { class: 'is-total' }, money(data.total_cost, cur))));
 
     clear(view).append(h('div', { class: 'project-detail' },
       ...projectHead(P, c),
       projectTabs(P.id, 'expense', data.dashboard.can_see_progress),
       expOverview,
+      ...[waitingSection(data, reload)].filter(Boolean),
       tallySection(data, reload),
       h('section', { class: 'p-section' },
         h('div', { class: 'p-section-head' },
@@ -1192,18 +1219,55 @@
      The rupee amount shown is whatever the server computed and stored at save time (see
      app/projects.py's add_expense/update_expense) - this UI is read-only about that math. */
 
+  // Where money came from: a bank account, or the allocated cash of whoever paid it (app/project_cash.py).
+  const paidFrom = (part) => (part.cash_from ? `from ${part.cash_from}\u2019s cash` : `from ${part.payment_account}`);
+
+  // For anyone but the admin, in place of the account box (kohal, 2026-12-16).
+  function cashHint(data) {
+    return h('p', { class: 'hint' }, data.my_cash === null || data.my_cash === undefined
+      ? 'This comes out of your allocated cash, and no cash has been given to you yet.'
+      : `Comes out of your cash (${money(data.my_cash, data.currency)} left) once the admin approves it.`);
+  }
+
+  // What is waiting on the admin for this project - nothing below counts it until approved.
+  async function decideExpense(entry, action, cur, reload) {
+    if (action === 'reject' && !await confirm(`Reject this ${money(entry.amount, cur)} expense? Nothing has come off ${entry.worker_name}\u2019s cash, and it will not be added to the project.`,
+      { ok: 'Reject', danger: true, title: 'Reject expense' })) return;
+    try {
+      await api(`/api/cash-purchases/${entry.id}/${action}`, { method: 'POST' });
+      toast(action === 'approve' ? 'Approved' : 'Rejected');
+      const at = window.scrollY;
+      await reload();
+      window.scrollTo(0, at);          // stay at the list, to do the next one
+    } catch (err) { toast(err.message, true); }
+  }
+
+  function waitingSection(data, reload) {
+    const rows = data.waiting_expenses || [];
+    if (!rows.length) return null;
+    return h('section', { class: 'p-section' },
+      h('h3', {}, 'Waiting for approval'),
+      h('ul', { class: 'card-group' }, rows.map((w) => h('li', { class: 'p-row' },
+        h('span', { class: 'p-main' },
+          h('span', { class: 'row-title' }, w.material_name),
+          h('span', { class: 'row-sub' }, [fmtDate(w.entry_date), `${w.worker_name}\u2019s cash`, w.paid_to ? `Paid to ${w.paid_to}` : null, w.note || null].filter(Boolean).join(' \u00b7 ')),
+          data.is_admin ? h('span', { class: 'approval-actions' },
+            h('button', { class: 'btn small primary', type: 'button', onclick: () => decideExpense(w, 'approve', data.currency, reload) }, 'Approve'),
+            h('button', { class: 'btn small', type: 'button', onclick: () => decideExpense(w, 'reject', data.currency, reload) }, 'Reject')) : null),
+        h('span', { class: 'row-value' }, money(w.amount, data.currency))))));
+  }
+
   function commissionSection(data, reload) {
     const P = data.project;
     const cur = data.currency;
     const rows = (data.expenses || []).filter((e) => e.kind === 'commission');
-    const workers = data.commission_workers || [];
 
     // A commission is the total agreed, paid out in parts (kohal, 2026-11-08: "commission can be paid in parts to one person"):
     // each part shows under it with its date and account, and what is still owed.
     function partLine(e, p) {
       return h('span', { class: 'row-sub comm-part' },
-        `${money(p.amount, cur)} paid ${fmtDate(p.paid_date)} · ${p.payment_account}${p.note ? ` · ${p.note}` : ''} `,
-        h('button', { type: 'button', class: 'link-btn', onclick: () => deletePart(P.id, e.id, p, reload, cur) }, 'Remove'));
+        `${money(p.amount, cur)} paid ${fmtDate(p.paid_date)} · ${p.cash_from ? `${p.cash_from}\u2019s cash` : p.payment_account}${p.note ? ` · ${p.note}` : ''} `,
+        data.is_admin ? h('button', { type: 'button', class: 'link-btn', onclick: () => deletePart(P.id, e.id, p, reload, cur) }, 'Remove') : null);
     }
 
     function expenseRow(e) {
@@ -1211,11 +1275,11 @@
       return h('li', { class: 'p-row' },
         h('span', { class: 'p-main' },
           h('span', { class: 'row-title' }, e.worker_name || 'Removed person'),
-          h('span', { class: 'row-sub' }, [status, fmtDate(e.entry_date), e.note || null].filter(Boolean).join(' · ')),
+          h('span', { class: 'row-sub' }, [status, e.waiting ? `${money(e.waiting, cur)} waiting for approval` : null, fmtDate(e.entry_date), e.note || null].filter(Boolean).join(' · ')),
           ...(e.payments || []).map((p) => partLine(e, p)),
           h('span', { class: 'bill-links' },
-            e.remaining > 0 ? h('button', { type: 'button', class: 'link-btn', onclick: () => openPartSheet(P.id, e, data.payment_accounts || [], reload, cur) }, 'Pay a part') : null,
-            h('button', { type: 'button', class: 'link-btn', onclick: () => openExpenseSheet(P.id, e, workers, reload, cur) }, 'Edit'),
+            e.remaining - (data.is_admin ? 0 : e.waiting) > 0 ? h('button', { type: 'button', class: 'link-btn', onclick: () => openPartSheet(data, e, reload) }, 'Pay a part') : null,
+            h('button', { type: 'button', class: 'link-btn', onclick: () => openExpenseSheet(data, e, reload) }, 'Edit'),
             e.payments && e.payments.length ? null : h('button', { type: 'button', class: 'link-btn', onclick: () => deleteExpense(P.id, e.id, reload) }, 'Delete'))),
         h('span', { class: 'row-value' }, money(e.amount, cur)));
     }
@@ -1223,7 +1287,7 @@
     return h('section', { class: 'p-section' },
       h('div', { class: 'p-section-head' },
         h('h3', {}, 'Commission'),
-        h('button', { class: 'btn small', type: 'button', onclick: () => openExpenseSheet(P.id, null, workers, reload, cur, data.payment_accounts || []) }, '+ Add commission')),
+        h('button', { class: 'btn small', type: 'button', onclick: () => openExpenseSheet(data, null, reload) }, '+ Add commission')),
       rows.length
         ? h('ul', { class: 'card-group' }, rows.map(expenseRow))
         : h('p', { class: 'hint' }, 'No commission recorded yet.'),
@@ -1238,8 +1302,6 @@
     const P = data.project;
     const cur = data.currency;
     const rows = (data.expenses || []).filter((e) => e.kind === 'expense');
-    const accounts = data.payment_accounts || [];
-    const categories = data.expense_categories || [];
     const canAdd = !!data.can_add_expenses;               // the admin and the accountant
 
     function tallyRow(e) {
@@ -1247,9 +1309,9 @@
       return h('li', { class: 'p-row' },
         h('span', { class: 'p-main' },
           h('span', { class: 'row-title' }, e.category || e.note),
-          h('span', { class: 'row-sub' }, [e.category ? e.note || null : null, e.person_name ? `Paid to ${e.person_name}` : null, fmtDate(e.entry_date), part ? `from ${part.payment_account}` : 'Not from an account'].filter(Boolean).join(' · ')),
-          canAdd ? h('span', { class: 'bill-links' },
-            h('button', { type: 'button', class: 'link-btn', onclick: () => openTallySheet(P.id, e, categories, accounts, reload) }, 'Edit'),
+          h('span', { class: 'row-sub' }, [e.category ? e.note || null : null, e.person_name ? `Paid to ${e.person_name}` : null, fmtDate(e.entry_date), e.cash_from ? `from ${e.cash_from}\u2019s cash` : part ? paidFrom(part) : 'Not from an account'].filter(Boolean).join(' · ')),
+          data.is_admin ? h('span', { class: 'bill-links' },
+            h('button', { type: 'button', class: 'link-btn', onclick: () => openTallySheet(data, e, reload) }, 'Edit'),
             h('button', { type: 'button', class: 'link-btn', onclick: () => deleteTally(P.id, e, reload, cur) }, 'Delete')) : null),
         h('span', { class: 'row-value' }, money(e.amount, cur)));
     }
@@ -1257,14 +1319,17 @@
     return h('section', { class: 'p-section' },
       h('div', { class: 'p-section-head' },
         h('h3', {}, 'Expenses'),
-        canAdd ? h('button', { class: 'btn small', type: 'button', onclick: () => openTallySheet(P.id, null, categories, accounts, reload) }, '+ Add expense') : null),
+        canAdd ? h('button', { class: 'btn small', type: 'button', onclick: () => openTallySheet(data, null, reload) }, '+ Add expense') : null),
       rows.length
         ? h('ul', { class: 'card-group' }, rows.map(tallyRow))
         : h('p', { class: 'hint' }, 'No expenses added yet.'),
       rows.length ? h('p', { class: 'pay-summary' }, `Total expenses: ${money(data.total_tally_expense, cur)}`) : null);
   }
 
-  function openTallySheet(projectId, expense, categories, accounts, reload) {
+  function openTallySheet(data, expense, reload) {
+    const projectId = data.project.id;
+    const categories = data.expense_categories || [];
+    const accounts = data.payment_accounts || [];
     const isNew = !expense;
     const overlay = h('div', { class: 'confirm-overlay sheet-overlay' });
     const categorySel = selectField(categories.map((c) => ({ value: c, label: c })), expense ? expense.category : '', { title: 'Category', placeholder: 'Choose a category' });
@@ -1285,7 +1350,9 @@
       field('amount', 'Amount', amountInput),
       field('person_name', 'Paid to', paidTo),
       field('entry_date', 'Date', dateInput),
-      window.LD.withBalance(field('payment_account', 'Paid from', accountSel, { hint: 'Pick an account and it comes off that account in Accounts. Leave it if you only want it on this tally.' }), accountSel),
+      !data.is_admin ? cashHint(data)
+        : expense && expense.cash_from ? h('p', { class: 'hint' }, `Paid from ${expense.cash_from}\u2019s cash; a change to the amount changes their balance too.`)
+        : window.LD.withBalance(field('payment_account', 'Paid from', accountSel, { hint: 'Pick an account and it comes off that account in Accounts. Leave it if you only want it on this tally.' }), accountSel),
       errEl,
       h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));
     const finish = closeOnBack(() => overlay.remove());
@@ -1296,12 +1363,12 @@
       saveBtn.disabled = true;
       errEl.textContent = '';
       showFieldErrors(form, {});
-      const body = { category: categorySel.value, note: noteInput.value, person_name: paidTo.value, amount: amountInput.value, entry_date: dateInput.value, payment_account: accountSel.value };
+      const body = { category: categorySel.value, note: noteInput.value, person_name: paidTo.value, amount: amountInput.value, entry_date: dateInput.value, payment_account: data.is_admin ? accountSel.value : '' };
       try {
         if (isNew) await api(`/api/projects/${projectId}/tally-expenses`, { method: 'POST', body });
         else await api(`/api/projects/${projectId}/tally-expenses/${expense.id}`, { method: 'PATCH', body });
         finish();
-        toast(isNew ? 'Expense added' : 'Expense updated');
+        toast(!data.is_admin ? 'Sent for approval' : isNew ? 'Expense added' : 'Expense updated');
         await reload();
       } catch (err) {
         if (err.fields) showFieldErrors(form, err.fields); else errEl.textContent = err.message;
@@ -1315,7 +1382,8 @@
 
   async function deleteTally(projectId, expense, reload, cur) {
     const part = (expense.payments || [])[0];
-    const ok = await confirm(`Remove the ${money(expense.amount, cur)} expense "${expense.category || expense.note}"?${part ? ` The money goes back to ${part.payment_account} in Accounts.` : ''}`,
+    const back = expense.cash_from ? ` The money goes back to ${expense.cash_from}\u2019s cash.` : part ? ` The money goes back to ${part.payment_account} in Accounts.` : '';
+    const ok = await confirm(`Remove the ${money(expense.amount, cur)} expense "${expense.category || expense.note}"?${back}`,
       { ok: 'Delete', danger: true, title: 'Delete expense' });
     if (!ok) return;
     try {
@@ -1325,7 +1393,11 @@
     } catch (err) { toast(err.message, true); }
   }
 
-  function openExpenseSheet(projectId, expense, workers, reload, cur, accounts = []) {
+  function openExpenseSheet(data, expense, reload) {
+    const projectId = data.project.id;
+    const cur = data.currency;
+    const workers = data.commission_workers || [];
+    const accounts = data.payment_accounts || [];
     const isNew = !expense;
     const overlay = h('div', { class: 'confirm-overlay sheet-overlay' });
     // A name, typed in (kohal, 2026-11-09: "the person should be a text name and not a drop down. commission can be any person outside
@@ -1357,7 +1429,7 @@
         person_name: typedName(), amount: amountInput.value,
         entry_date: dateInput.value, note: noteInput.value,
       };
-      if (isNew) Object.assign(body, { paid_now: paidNowInput.value, payment_account: accountSel.value });
+      if (isNew) Object.assign(body, { paid_now: paidNowInput.value, payment_account: data.is_admin ? accountSel.value : '' });
       try {
         if (isNew) await api(`/api/projects/${projectId}/expenses`, { method: 'POST', body });
         else await api(`/api/projects/${projectId}/expenses/${expense.id}`, { method: 'PATCH', body });
@@ -1375,8 +1447,8 @@
       field('amount', 'Commission amount', amountInput),
       expense && expense.paid ? h('p', { class: 'hint' }, `${money(expense.paid, cur)} of it has been paid already.`) : null,
       field('entry_date', 'Date', dateInput),
-      isNew ? field('paid_now', 'Paid now', paidNowInput, { hint: 'If part of it is paid today, say how much and from which account - it comes off that account in Accounts.' }) : null,
-      isNew ? window.LD.withBalance(field('payment_account', 'Paid from', accountSel), accountSel) : null,
+      isNew ? field('paid_now', 'Paid now', paidNowInput, { hint: data.is_admin ? 'If part of it is paid today, say how much and from which account - it comes off that account in Accounts.' : 'If you paid part of it today, say how much.' }) : null,
+      isNew ? (data.is_admin ? window.LD.withBalance(field('payment_account', 'Paid from', accountSel), accountSel) : cashHint(data)) : null,
       field('note', 'Note', noteInput),
       errEl,
       h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn)));
@@ -1385,9 +1457,13 @@
   }
 
   // One part of a commission paid out, and the account it came from (shows as a debit there in Accounts).
-  function openPartSheet(projectId, expense, accounts, reload, cur) {
+  function openPartSheet(data, expense, reload) {
+    const projectId = data.project.id;
+    const cur = data.currency;
+    const accounts = data.payment_accounts || [];
+    const owed = data.is_admin ? expense.remaining : expense.remaining - expense.waiting;
     const overlay = h('div', { class: 'confirm-overlay sheet-overlay' });
-    const amountInput = h('input', { type: 'number', min: '1', step: 'any', inputmode: 'decimal', value: expense.remaining });
+    const amountInput = h('input', { type: 'number', min: '1', step: 'any', inputmode: 'decimal', value: owed });
     const accountSel = selectField(accounts, '', { title: 'Paid from', placeholder: 'Choose an account' });
     const dateInput = dateField(todayIsoLocal(), { placeholder: 'Date', clearable: false });
     const noteInput = h('input', { type: 'text', maxlength: 300, autocomplete: 'off', placeholder: 'Optional' });
@@ -1402,9 +1478,9 @@
       errEl.textContent = '';
       try {
         await api(`/api/projects/${projectId}/expenses/${expense.id}/payments`, { method: 'POST', body: {
-          amount: amountInput.value, payment_account: accountSel.value, paid_date: dateInput.value, note: noteInput.value } });
+          amount: amountInput.value, payment_account: data.is_admin ? accountSel.value : '', paid_date: dateInput.value, note: noteInput.value } });
         finish();
-        toast('Commission payment saved');
+        toast(data.is_admin ? 'Commission payment saved' : 'Sent for approval');
         await reload();
       } catch (err) {
         errEl.textContent = (err.fields && Object.values(err.fields)[0]) || err.message;
@@ -1415,7 +1491,7 @@
       h('h2', {}, `Pay ${expense.worker_name || 'commission'}`),
       h('p', { class: 'hint sheet-lead' }, `${money(expense.remaining, cur)} still owed of ${money(expense.amount, cur)}.`),
       field('amount', 'Amount paid', amountInput),
-      window.LD.withBalance(field('payment_account', 'Paid from', accountSel), accountSel),
+      data.is_admin ? window.LD.withBalance(field('payment_account', 'Paid from', accountSel), accountSel) : cashHint(data),
       field('paid_date', 'Date', dateInput),
       field('note', 'Note', noteInput),
       errEl,
@@ -1425,7 +1501,8 @@
   }
 
   async function deletePart(projectId, expenseId, part, reload, cur) {
-    if (!await confirm(`Remove the ${money(part.amount, cur)} payment of ${fmtDate(part.paid_date)}? It also comes off ${part.payment_account} in Accounts.`,
+    const back = part.cash_from ? `The money goes back to ${part.cash_from}\u2019s cash.` : `It also comes off ${part.payment_account} in Accounts.`;
+    if (!await confirm(`Remove the ${money(part.amount, cur)} payment of ${fmtDate(part.paid_date)}? ${back}`,
       { ok: 'Remove', danger: true, title: 'Remove payment' })) return;
     try {
       await api(`/api/projects/${projectId}/expenses/${expenseId}/payments/${part.id}`, { method: 'DELETE' });

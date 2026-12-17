@@ -231,7 +231,7 @@
   const STATUS_CLASS = { pending: 'chip-today', approved: 'chip-active', rejected: 'chip-off' };
 
   function historyRow(e, cur) {
-    const sub = [fmtDate(e.entry_date), e.quantity != null ? `${e.quantity} ${e.unit || ''}`.trim() : null,
+    const sub = [fmtDate(e.entry_date), e.project_code || null, e.quantity != null ? `${e.quantity} ${e.unit || ''}`.trim() : null,
       e.gst_percent ? `incl. ${e.gst_percent}% GST` : null, e.supplier || null, e.created_by_name ? `Logged by ${e.created_by_name}` : null,
       e.approved_by_name ? `${e.status === 'approved' ? 'Approved' : 'Rejected'} by ${e.approved_by_name}` : null,
       e.note || null].filter(Boolean).join(' · ');
