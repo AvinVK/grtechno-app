@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Tools & equipment - Leads{% endblock %}
+{% block body_class %}page-plain{% endblock %}
+
+{% block page_title %}Tools & equipment{% endblock %}
+
+{% block content %}
+{% from "_inv_switch.html" import inv_switch with context %}
+{{ inv_switch('tools') }}
+<main id="view" class="view" tabindex="-1"><p class="loading">Loading…</p></main>
+<script src="{{ asset('js/tools.js') }}" defer></script>
+{% endblock %}

@@ -35,8 +35,10 @@
     <span>Projects</span>
   </a>
   {% endif %}
-  {% if nav_modules|selectattr('key', 'equalto', 'inventory')|list %}
-  <a class="bottom-nav-item" href="{{ url_for('inventory.page') }}"{% if request.endpoint == 'inventory.page' %} aria-current="page"{% endif %}>
+  {# Tools & equipment is part of the Inventory tab (kohal, 2026-12-18), so a role that has only tools still gets the tab - pointing at it. #}
+  {% set has_inventory = nav_modules|selectattr('key', 'equalto', 'inventory')|list %}
+  {% if has_inventory or tools_tab %}
+  <a class="bottom-nav-item" href="{{ url_for('inventory.page') if has_inventory else url_for('tools.page') }}"{% if request.endpoint in ('inventory.page', 'tools.page') %} aria-current="page"{% endif %}>
     <span class="nav-icon-wrap" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg></span>
     <span>Inventory</span>
   </a>
@@ -51,7 +53,7 @@
      there by default - only Leads/Clients/Projects/Inventory/Attendance claim their own tab explicitly, and
      Leads only when it actually has a tab here (a role without it is never "on Leads" by landing on / -
      see views.index's redirect for everyone else). #}
-  <a class="bottom-nav-item" href="{{ url_for('me.page') }}"{% if request.endpoint not in ('clients.page', 'projects.page', 'inventory.page', 'attendance.page') and not (has_leads_tab and request.endpoint == 'views.index') %} aria-current="page"{% endif %}>
+  <a class="bottom-nav-item" href="{{ url_for('me.page') }}"{% if request.endpoint not in ('clients.page', 'projects.page', 'inventory.page', 'tools.page', 'attendance.page') and not (has_leads_tab and request.endpoint == 'views.index') %} aria-current="page"{% endif %}>
     <span class="nav-icon-wrap" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg></span>
     <span>Me</span>
   </a>

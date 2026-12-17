@@ -1460,6 +1460,65 @@ class Material(db.Model):
         }
 
 
+class Tool(db.Model):
+    """A kind of tool or equipment the company owns (kohal, 2026-12-17: "tools and equipment management"). How many there are, and where they
+    are, is never stored here - it is worked out from the approved ToolEntry rows (app/tools.py), so it cannot drift from them."""
+
+    __tablename__ = "tools"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=False, unique=True)
+    description = db.Column(db.String(300), nullable=False, default="", server_default="")
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class ToolEntry(db.Model):
+    """One thing that happened to a tool: bought (into the store), given to a mistri, taken back from one (damaged or for repair), or moved from
+    one mistri to another. A project manager's entry waits for the admin (status pending) and changes no count until approved; the admin's own is
+    approved at once. A mistri is a daily-wage Worker, kept here as a plain id plus the name at the time (nothing stops the worker record changing
+    later, and the history should still read the same). A purchase by the admin names the bank account it was paid from (the Accounts page
+    reads the debit from here); one by anyone else comes off their own allocated cash when approved, and cash_purchase_id is the entry that
+    puts in their cash history."""
+
+    __tablename__ = "tool_entries"
+
+    id = db.Column(db.Integer, primary_key=True)
+    kind = db.Column(db.String(10), nullable=False, index=True)           # purchase | assign | remove | move
+    tool_id = db.Column(db.Integer, db.ForeignKey("tools.id"), nullable=False, index=True)
+    qty = db.Column(db.Integer, nullable=False, default=1, server_default="1")
+    entry_date = db.Column(db.Date, nullable=False)
+    from_worker_id = db.Column(db.Integer, nullable=True, index=True)
+    from_name = db.Column(db.String(120), nullable=False, default="", server_default="")
+    to_worker_id = db.Column(db.Integer, nullable=True, index=True)
+    to_name = db.Column(db.String(120), nullable=False, default="", server_default="")
+    rate = db.Column(db.Numeric(14, 2), nullable=True)
+    amount = db.Column(db.Numeric(14, 2), nullable=True)
+    supplier = db.Column(db.String(120), nullable=False, default="", server_default="")
+    payment_account = db.Column(db.String(40), nullable=False, default="", server_default="")
+    purpose = db.Column(db.String(200), nullable=False, default="", server_default="")     # the purpose of a removal, the reason for a movement
+    remark = db.Column(db.String(500), nullable=False, default="", server_default="")
+    cash_purchase_id = db.Column(db.Integer, nullable=True)
+    status = db.Column(db.String(10), nullable=False, default="pending", server_default="pending")
+    created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    approved_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
+    approved_at = db.Column(db.DateTime, nullable=True)
+
+    tool = db.relationship("Tool")
+    created_by = db.relationship("User", foreign_keys=[created_by_code])
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "kind": self.kind, "tool_id": self.tool_id, "tool_name": self.tool.name, "qty": self.qty,
+            "entry_date": self.entry_date.isoformat(), "from_worker_id": self.from_worker_id, "from_name": self.from_name,
+            "to_worker_id": self.to_worker_id, "to_name": self.to_name,
+            "rate": float(self.rate) if self.rate is not None else None, "amount": float(self.amount) if self.amount is not None else None,
+            "supplier": self.supplier, "payment_account": self.payment_account, "purpose": self.purpose, "remark": self.remark,
+            "status": self.status, "created_by": self.created_by.name if self.created_by else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class Supplier(db.Model):
     """Who a material was bought from - its own short list (like Role), built up as stock-in entries name
     a new one, rather than typed fresh every time."""

@@ -55,10 +55,11 @@ def create_app(config_object=Config):
     from .holidays import bp as holidays_bp
     from .slips import bp as slips_bp
     from .workplan import bp as workplan_bp
+    from .tools import bp as tools_bp
     from .planner import bp as planner_bp
     from .client_portal import bp as client_portal_bp
     from .me import bp as me_bp
-    from .modules import bp as modules_bp, modules_for
+    from .modules import bp as modules_bp, modules_for, has_module
     from .roles import bp as roles_bp
     from .users import bp as users_bp, page_bp as users_page_bp
     from .workers import bp as workers_bp, page_bp as workers_page_bp, staff_bp, workforce_bp
@@ -99,6 +100,7 @@ def create_app(config_object=Config):
     app.register_blueprint(holidays_bp)
     app.register_blueprint(slips_bp)
     app.register_blueprint(workplan_bp)
+    app.register_blueprint(tools_bp)
     app.register_blueprint(planner_bp)
     app.register_blueprint(client_portal_bp)
     app.register_blueprint(me_bp)
@@ -135,6 +137,7 @@ def create_app(config_object=Config):
         return {
             "current_user": user,
             "nav_modules": modules,
+            "tools_tab": has_module(user, "tools"),     # Tools & equipment lives in the Inventory tab, not as a tile of its own
             "current_module": next((m for m in modules if m.key == key), None),
             "bottom_nav": bottom_nav,
             "leads_url": "" if on_leads else "/",
