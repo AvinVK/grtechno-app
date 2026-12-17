@@ -114,7 +114,9 @@ def _extra_tiles():
     if can_manage_cash_purchases(g.user):
         # Both kinds of thing waiting on the admin here - a cash request and a purchase to approve - count
         # toward the same "n pending" (kohal, 2026-10-21 added cash requests alongside purchase approvals).
-        n = CashPurchase.query.filter_by(status="pending").count() + CashRequest.query.filter_by(status="pending").count()
+        # project expenses waiting are approved in Projects, not here (app/project_cash.py)
+        n = (CashPurchase.query.filter(CashPurchase.status == "pending", CashPurchase.project_id.is_(None)).count()
+             + CashRequest.query.filter_by(status="pending").count())
         tiles.append({"href": "/purchase-approvals", "icon": "cash", "name": "Purchase approval",
                        "sum": f"{n} pending" if n else None})
     # An admin or accountant has the tiles above and no wage / fooding / petrol of their own to show; everyone else gets theirs

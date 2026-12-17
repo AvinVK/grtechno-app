@@ -184,7 +184,9 @@ def _all_rows(account):
                          p.supplier, p.material_name, requested_by=p.created_by.name if p.created_by else None, account=p.payment_account,
                          at=p.created_at))
 
-    for c in CommissionPayment.query.filter(on(CommissionPayment.payment_account)).all():
+    # A part paid out of someone's allocated cash is not money of its own: it was counted when the cash was given (app/project_cash.py).
+    from_cash = db.session.query(CashPurchase.commission_payment_id).filter(CashPurchase.commission_payment_id.isnot(None))
+    for c in CommissionPayment.query.filter(on(CommissionPayment.payment_account), CommissionPayment.id.notin_(from_cash)).all():
         e = c.expense
         if e.kind == "expense":                         # a plain expense on a project (kohal, 2026-11-14)
             rows.append(_row("debit", c.paid_date, c.amount, "Project expense", e.person_name,

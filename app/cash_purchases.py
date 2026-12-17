@@ -25,6 +25,7 @@ from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, abort, g, jsonify, render_template, request
 
+from . import project_cash
 from .accounts import spend_error
 from .constants import EXPENSE_HEADS, ON_CREDIT, PAYMENT_ACCOUNTS
 from .auth import PROJECT_MANAGER_ROLE_KEYS, can_manage_cash_purchases
@@ -178,6 +179,12 @@ def _request_amount_and_note(payload):
         amount = amount.quantize(Decimal("0.01"))
     note = str(payload.get("note") or "").strip()[:500]
     return amount, note, errors
+
+
+def _pending_purchases():
+    """Logged purchases waiting on the admin. A project's expense or commission part (app/project_cash.py) waits in Projects,
+    under its own Expense approval subtab, not here."""
+    return CashPurchase.query.filter(CashPurchase.status == "pending", CashPurchase.project_id.is_(None))
 
 
 def _purchase_or_404(purchase_id):
@@ -388,7 +395,7 @@ def accounts():
         workers=_worker_rows(),
         payment_modes=list(PAYMENT_MODES),
         currency=settings_for_client()["currency"],
-        pending_purchase_count=CashPurchase.query.filter_by(status="pending").count(),
+        pending_purchase_count=_pending_purchases().count(),
         pending_request_count=CashRequest.query.filter_by(status="pending").count(),
         can_decide=g.user.is_admin,
     )
@@ -493,7 +500,7 @@ def pending_requests():
         workers=_worker_rows(),
         payment_modes=list(PAYMENT_MODES),
         currency=settings_for_client()["currency"],
-        pending_purchase_count=CashPurchase.query.filter_by(status="pending").count(),
+        pending_purchase_count=_pending_purchases().count(),
         can_decide=g.user.is_admin,
     )
 
@@ -521,7 +528,7 @@ def pending():
     """Everyone's pending purchase entries in one place, plus what the "+ Give cash" sheet needs (every
     worker to pick from, and the payment-mode choices) - one round trip for the whole admin-facing block."""
     _manage_only()
-    rows = CashPurchase.query.filter_by(status="pending").order_by(CashPurchase.created_at).all()
+    rows = _pending_purchases().order_by(CashPurchase.created_at).all()
     return jsonify(
         pending=[p.to_dict() for p in rows],
         workers=_worker_rows(),
@@ -538,6 +545,10 @@ def approve(purchase_id):
     _admin_decides()
     purchase = _purchase_or_404(purchase_id)
     _pending_or_409(purchase)
+    # A project expense or commission part (app/project_cash.py) is written onto its project now, not before.
+    if purchase.project_id is not None and (problem := project_cash.apply(purchase)):
+        db.session.rollback()
+        return jsonify(error=problem), 409
     purchase.status = "approved"
     purchase.approved_by_code = g.user.code
     purchase.approved_at = utcnow()

@@ -1147,6 +1147,8 @@ a.p-client-name { color: var(--accent-dark); }
 .pay-overview-grid { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-size: 14px; }
 .pay-overview-grid dt { color: var(--muted); }
 .pay-overview-grid dd { margin: 0; text-align: right; font-weight: 600; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.pay-overview-grid .is-total { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink); font-size: 16px; font-weight: 700; }
+.pay-overview-grid dt.is-total { margin-right: -12px; padding-right: 12px; }      /* one unbroken line across the column gap */
 /* A just-finished 15-day pay cycle's own flag, above the current one's day list (Wages, kohal, 2026-10-21:
    "once 15 days are over, it should show a flag saying 15 days cycle total is this much"). */
 .pay-overview.is-flag { background: var(--ok-tint); }

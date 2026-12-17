@@ -18,7 +18,8 @@ from .constants import (
     PROJECT_STAGES,
 )
 from .extensions import db
-from .models import Activity, Attendance, Client, CommissionPayment, FoodingAccount, Material, MaterialMovement, Project, ProjectDocument, ProjectExpense, ProjectPayment, ProjectStage, ProjectStagePhoto, Service, User, Worker, WorkerAttendance, keep_recorded_at, settings_for_client, utcnow
+from .models import Activity, Attendance, CashPurchase, Client, CommissionPayment, FoodingAccount, Material, MaterialMovement, Project, ProjectDocument, ProjectExpense, ProjectPayment, ProjectStage, ProjectStagePhoto, Service, User, Worker, WorkerAttendance, keep_recorded_at, settings_for_client, utcnow
+from . import project_cash
 from .accounts import spend_error
 from .modules import check_module
 from .reference_data import PROJECT_STATUSES
@@ -233,12 +234,31 @@ def running_today():
     return jsonify(date=today.isoformat(), projects=rows, currency=settings_for_client()["currency"])
 
 
+@bp.get("/api/projects/expense-approvals")
+def expense_approvals():
+    """The projects with an expense or commission part waiting on the admin (kohal, 2026-12-16: "show the projects which needs approval and
+    count of approvals needed"), the longest-waiting first. Each is approved on the project's Expense tab, through the cash purchase routes
+    (app/cash_purchases.py), since what waits is the person's cash entry."""
+    if not g.user.is_admin:
+        abort(403, "Only the admin approves expenses.")
+    waiting = {}
+    for entry in (CashPurchase.query.filter(CashPurchase.status == "pending", CashPurchase.project_id.isnot(None))
+                  .order_by(CashPurchase.created_at, CashPurchase.id)):
+        waiting.setdefault(entry.project_id, []).append(entry)
+    rows = []
+    for project_id, entries in waiting.items():
+        project = db.session.get(Project, project_id)
+        rows.append({**project.to_dict(), "waiting": len(entries), "waiting_total": float(sum(e.amount for e in entries))})
+    return jsonify(projects=rows, currency=settings_for_client()["currency"])
+
+
 @bp.get("/api/projects")
 def list_projects():
     projects = visible_projects().order_by(Project.id.desc()).all()
     settings = settings_for_client()
     return jsonify(
         can_see_running=can_see_running_projects(g.user),
+        can_approve_expenses=g.user.is_admin,
         projects=[p.to_dict() for p in projects],
         statuses=PROJECT_STATUSES,
         currency=settings["currency"],
@@ -446,6 +466,11 @@ def _detail(project):
     expenses, total_expense = _expenses(project)
     wage_expenses, total_wage_expense = _wage_expenses(project)
     fooding_expenses, total_fooding_expense = _fooding_expenses(project)
+    # What is waiting on the admin's approval, and - for everyone else - the cash they would pay from (app/project_cash.py).
+    waiting = project_cash.waiting(project.id)
+    for row in expenses:
+        row["waiting"] = float(sum((p.amount for p in waiting if p.commission_id == row["id"]), start=Decimal("0")))
+    own_cash = None if g.user.is_admin else project_cash.cash_account_of(g.user)
     body = {
         "project": project.to_dict(detail=True),
         "client": {"id": client.id, "name": client.name, "contact_name": client.contact_name, "phone": client.phone},
@@ -466,6 +491,9 @@ def _detail(project):
         "total_material_cost": total_material_cost,
         "expenses": expenses,
         "total_expense": total_expense,
+        # Everything the project has cost (kohal, 2026-12-16: "show total expense cost which will be sum of all expenses") - the same sum as
+        # the Projects report's cost to date. What is still waiting for approval is not in it.
+        "total_cost": round(total_material_cost + total_wage_expense + total_fooding_expense + total_expense, 2),
         "total_commission": float(sum((e.amount for e in project.expenses if e.kind == "commission"), start=Decimal("0"))),
         "total_tally_expense": float(sum((e.amount for e in project.expenses if e.kind == "expense"), start=Decimal("0"))),
         "wage_expenses": wage_expenses,
@@ -474,6 +502,9 @@ def _detail(project):
         "total_fooding_expense": total_fooding_expense,
         "expense_categories": PROJECT_EXPENSE_CATEGORIES,
         "can_add_expenses": can_add_project_expenses(g.user),
+        "is_admin": g.user.is_admin,          # only the admin names a bank account, and changes or removes what was paid
+        "my_cash": float(own_cash.remaining) if own_cash else None,
+        "waiting_expenses": [p.to_dict() for p in waiting],
         "stages": project.stage_rows,
         "current_stage_key": project.current_stage_key,
         "pause_reasons": PAUSE_REASONS,
@@ -916,6 +947,7 @@ def delete_project(project_id):
     if not g.user.is_admin:
         abort(403, "Only the admin can delete a project.")
     project = _project_or_404(project_id)
+    project_cash.forget_project(project.id, g.user.code)
     db.session.delete(project)
     db.session.commit()
     return "", 204
@@ -1155,6 +1187,16 @@ def _share(project, amount):
     return percent, basis
 
 
+def _own_cash(account, errors, key):
+    """For anyone but the admin: the cash account this is paid from (kohal, 2026-12-16). None, with why in `errors`, when it can't be."""
+    if account not in (None, ""):
+        errors["payment_account"] = "Only the admin can choose a bank account"
+    own = project_cash.cash_account_of(g.user)
+    if own is None:
+        errors.setdefault(key, project_cash.NO_CASH)
+    return own
+
+
 @bp.post("/api/projects/<int:project_id>/expenses")
 def add_expense(project_id):
     """Record a commission for someone on this project - the total agreed; it is paid out in parts (add_commission_payment)."""
@@ -1165,7 +1207,7 @@ def add_expense(project_id):
     worker, amount, data, errors = _expense_fields(payload)
     # Part of it can be paid right away, from an account (kohal, 2026-11-11: "add the account selection field back" to Add commission):
     # "paid_now" and "payment_account" together record the first part, dated the commission's own date.
-    paid_now = None
+    paid_now = own = None
     account = payload.get("payment_account")
     if payload.get("paid_now") not in (None, ""):
         paid_now = parse_money(payload.get("paid_now"), errors, "paid_now")
@@ -1173,13 +1215,15 @@ def add_expense(project_id):
             errors["paid_now"] = "Enter an amount greater than 0"
         elif paid_now is not None and amount is not None and paid_now > amount:
             errors["paid_now"] = "That is more than the commission"
-        if account not in PAYMENT_ACCOUNTS:
+        if not g.user.is_admin:
+            own = _own_cash(account, errors, "paid_now")
+        elif account not in PAYMENT_ACCOUNTS:
             errors["payment_account"] = "Choose the account it was paid from"
         if data.get("entry_date") and data["entry_date"] > today_local():
             errors["entry_date"] = "It can't be paid on a day that hasn't happened yet"
     elif account not in (None, ""):
         errors["paid_now"] = "Enter how much is paid now, or clear the account"
-    if not errors and paid_now is not None and (short := spend_error(account, paid_now, data.get("entry_date"))):
+    if not errors and paid_now is not None and own is None and (short := spend_error(account, paid_now, data.get("entry_date"))):
         errors["paid_now"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
@@ -1189,7 +1233,11 @@ def add_expense(project_id):
         entry_date=data["entry_date"], note=data.get("note", ""), created_by_code=g.user.code,
     )
     db.session.add(expense)
-    if paid_now is not None:
+    if paid_now is not None and own is not None:          # waits for the admin; the commission itself is on record now
+        db.session.flush()
+        project_cash.ask(own, project, title=f"Commission · {data['person_name']}", amount=paid_now, entry_date=data["entry_date"],
+                         commission_id=expense.id, created_by_code=g.user.code)
+    elif paid_now is not None:
         db.session.add(CommissionPayment(expense=expense, amount=paid_now, paid_date=data["entry_date"], payment_account=account,
                                          created_by_code=g.user.code))
     db.session.commit()
@@ -1206,8 +1254,9 @@ def update_expense(project_id, expense_id):
     if not isinstance(payload, dict):
         abort(415, "Send a JSON object")
     worker, amount, data, errors = _expense_fields(payload)
-    if amount is not None and amount < expense.paid_total:
-        errors["amount"] = f"{expense.paid_total:,.0f} has already been paid - the commission can't be less than that"
+    taken = expense.paid_total + project_cash.waiting_on(expense.id)
+    if amount is not None and amount < taken:
+        errors["amount"] = f"{taken:,.0f} has already been paid or is waiting for approval - the commission can't be less than that"
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
     expense.worker = worker
@@ -1228,6 +1277,8 @@ def delete_expense(project_id, expense_id):
         abort(404)
     if expense.payments:
         abort(409, "Part of this commission has been paid - remove those payments first.")
+    if project_cash.waiting_on(expense.id):
+        abort(409, "A payment of this commission is waiting for approval.")
     db.session.delete(expense)
     db.session.commit()
     return jsonify(_detail(project))
@@ -1251,35 +1302,48 @@ def add_commission_payment(project_id, expense_id):
     errors = f.errors
     amount = parse_money(payload.get("amount"), errors, "amount") if payload.get("amount") not in (None, "") else None
     remaining = expense.amount - expense.paid_total
+    if not g.user.is_admin:          # nor can what is already waiting be asked for twice
+        remaining -= project_cash.waiting_on(expense.id)
     if amount is None and "amount" not in errors:
         errors["amount"] = "Enter the amount paid"
     elif amount is not None and amount <= 0:
         errors["amount"] = "Enter an amount greater than 0"
     elif amount is not None and amount > remaining:
         errors["amount"] = f"Only {remaining:,.0f} is still owed" if remaining > 0 else "This commission is fully paid"
-    if payload.get("payment_account") not in PAYMENT_ACCOUNTS:
+    own = None
+    if not g.user.is_admin:
+        own = _own_cash(payload.get("payment_account"), errors, "amount")
+    elif payload.get("payment_account") not in PAYMENT_ACCOUNTS:
         errors["payment_account"] = "Choose the account it was paid from"
     paid_date = f.data.get("paid_date") or today_local()
     if paid_date > today_local():
         errors["paid_date"] = "That day hasn't happened yet"
-    if not errors and (short := spend_error(payload["payment_account"], amount, paid_date)):
+    if not errors and own is None and (short := spend_error(payload["payment_account"], amount, paid_date)):
         errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
-    db.session.add(CommissionPayment(expense=expense, amount=amount, paid_date=paid_date, payment_account=payload["payment_account"],
-                                     note=f.data.get("note", ""), created_by_code=g.user.code))
+    if own is not None:
+        project_cash.ask(own, project, title=f"Commission · {expense.given_to}", amount=amount, entry_date=paid_date,
+                         note=f.data.get("note", ""), commission_id=expense.id, created_by_code=g.user.code)
+    else:
+        db.session.add(CommissionPayment(expense=expense, amount=amount, paid_date=paid_date, payment_account=payload["payment_account"],
+                                         note=f.data.get("note", ""), created_by_code=g.user.code))
     db.session.commit()
     return jsonify(_detail(project)), 201
 
 
 @bp.delete("/api/projects/<int:project_id>/expenses/<int:expense_id>/payments/<int:payment_id>")
 def delete_commission_payment(project_id, expense_id, payment_id):
+    if not g.user.is_admin:          # removing one puts money back where it came from
+        abort(403, "Only the admin can remove a payment.")
     project = _project_or_404(project_id)
     payment = (CommissionPayment.query.join(ProjectExpense)
                .filter(CommissionPayment.id == payment_id, ProjectExpense.id == expense_id, ProjectExpense.project_id == project.id,
                        ProjectExpense.kind == "commission").first())
     if payment is None:
         abort(404)
+    if (funded := project_cash.funding(CashPurchase.commission_payment_id, payment.id)) is not None:
+        project_cash.give_back(funded, g.user.code)
     db.session.delete(payment)
     db.session.commit()
     return jsonify(_detail(project))
@@ -1331,9 +1395,16 @@ def _tally_or_404(project, expense_id):
 
 
 def _expense_keepers_only():
-    """Entering, changing and removing these is the admin's and the accountant's (kohal, 2026-12-16: "admin and accountant can add expenses")."""
+    """Entering these is the admin's and the accountant's (kohal, 2026-12-16: "admin and accountant can add expenses"). The accountant's
+    waits for the admin's approval and comes out of the accountant's own cash (app/project_cash.py)."""
     if not can_add_project_expenses(g.user):
         abort(403, "Only the admin or accountant can add expenses.")
+
+
+def _admin_changes_only():
+    """Once an expense is on a project, changing or removing it moves money, so it is the admin's."""
+    if not g.user.is_admin:
+        abort(403, "Only the admin can change or remove an expense.")
 
 
 def _json_object():
@@ -1347,11 +1418,20 @@ def _json_object():
 def add_tally_expense(project_id):
     _expense_keepers_only()
     project = _project_or_404(project_id)
-    amount, account, data, errors = _tally_fields(_json_object())
-    if not errors and account and (short := spend_error(account, amount, data["entry_date"])):
+    payload = _json_object()
+    amount, account, data, errors = _tally_fields(payload)
+    own = None
+    if not g.user.is_admin:
+        own = _own_cash(payload.get("payment_account"), errors, "amount")
+    elif not errors and account and (short := spend_error(account, amount, data["entry_date"])):
         errors["amount"] = short
     if errors:
         return jsonify(error="Check the highlighted fields", fields=errors), 422
+    if own is not None:
+        project_cash.ask(own, project, title=data["category"], amount=amount, entry_date=data["entry_date"], note=data.get("note") or "",
+                         category=data["category"], paid_to=data.get("person_name", ""), created_by_code=g.user.code)
+        db.session.commit()
+        return jsonify(_detail(project)), 201
     expense = ProjectExpense(project=project, kind="expense", person_name=data.get("person_name", ""), percent=Decimal("0"),
                              basis_amount=Decimal("0"), amount=amount, entry_date=data["entry_date"], note=data.get("note") or "",
                              category=data["category"], created_by_code=g.user.code)
@@ -1365,12 +1445,15 @@ def add_tally_expense(project_id):
 
 @bp.patch("/api/projects/<int:project_id>/tally-expenses/<int:expense_id>")
 def update_tally_expense(project_id, expense_id):
-    _expense_keepers_only()
+    _admin_changes_only()
     project = _project_or_404(project_id)
     expense = _tally_or_404(project, expense_id)
     amount, account, data, errors = _tally_fields(_json_object())
     paid = expense.payments[0] if expense.payments else None
     freed = paid.amount if paid is not None and paid.payment_account == account else 0      # an edit gives back what it already took
+    funded = project_cash.funding(CashPurchase.project_expense_id, expense.id)
+    if funded is not None and account:
+        errors["payment_account"] = f"This was paid from {funded.account.worker.name}'s cash, so it can't also come out of an account"
     if not errors and account and (short := spend_error(account, amount, data["entry_date"], freed=freed)):
         errors["amount"] = short
     if errors:
@@ -1386,14 +1469,22 @@ def update_tally_expense(project_id, expense_id):
                                          created_by_code=g.user.code))
     elif payment is not None:
         db.session.delete(payment)
+    if funded is not None:          # what the person's cash paid follows the correction
+        funded.account.spent_total += amount - funded.amount
+        funded.amount, funded.entry_date, funded.note = amount, data["entry_date"], (data.get("note") or "")[:500]
+        funded.material_name = funded.expense_category = data["category"]
+        funded.paid_to = data.get("person_name", "")
     db.session.commit()
     return jsonify(_detail(project))
 
 
 @bp.delete("/api/projects/<int:project_id>/tally-expenses/<int:expense_id>")
 def delete_tally_expense(project_id, expense_id):
-    _expense_keepers_only()
+    _admin_changes_only()
     project = _project_or_404(project_id)
-    db.session.delete(_tally_or_404(project, expense_id))          # its one payment goes with it, so the account is credited back
+    expense = _tally_or_404(project, expense_id)
+    if (funded := project_cash.funding(CashPurchase.project_expense_id, expense.id)) is not None:
+        project_cash.give_back(funded, g.user.code)
+    db.session.delete(expense)          # its one payment goes with it, so the account is credited back
     db.session.commit()
     return jsonify(_detail(project))
