@@ -205,6 +205,28 @@ def overview():
         waiting=ToolEntry.query.filter_by(status="pending").count() if g.user.is_admin else 0)
 
 
+@bp.patch("/api/tools/<int:tool_id>")
+def edit_tool(tool_id):
+    """Fix a tool's name or description (kohal, 2026-12-18: an Edit on the tools in stock - the admin and project managers). Only the words change, never a
+    count, so there is nothing to approve; every entry follows the new name because it points at the tool, not at its name."""
+    tool = db.session.get(Tool, tool_id)
+    if tool is None:
+        abort(404, "That tool no longer exists")
+    payload = _payload()
+    errors = {}
+    name = _text(payload, "name", 120, errors, required=True, label="the tool or equipment name")
+    description = _text(payload, "description", 300, errors)
+    if name and not errors.get("name"):
+        clash = Tool.query.filter(db.func.lower(Tool.name) == name.lower(), Tool.id != tool.id).first()
+        if clash is not None:
+            errors["name"] = "There is already a tool with that name"
+    if errors:
+        return jsonify(error="Check the highlighted fields", fields=errors), 422
+    tool.name, tool.description = name, description
+    db.session.commit()
+    return jsonify(tool={"id": tool.id, "name": tool.name, "description": tool.description})
+
+
 @bp.get("/api/tools/entries")
 def entries():
     rows = ToolEntry.query.order_by(ToolEntry.entry_date.desc(), ToolEntry.id.desc()).limit(500).all()

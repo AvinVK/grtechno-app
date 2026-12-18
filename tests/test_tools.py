@@ -179,3 +179,22 @@ def test_tools_sit_inside_inventory_not_as_a_tile(admin_client, manager_client, 
     assert 'aria-current="page"' in manager_client.get("/tools").get_data(as_text=True)
     # the accountant has neither tools nor ... the switch
     assert 'class="seg-switch"' not in accounts_client.get("/inventory").get_data(as_text=True)
+
+
+def test_a_tools_name_and_description_can_be_edited_without_touching_counts(admin_client, manager_client, accounts_client):
+    _buy(admin_client, payment_account="GR BB")
+    _buy(admin_client, name="Hacksaw", qty="2", payment_account="GR BB")
+    tool = _stock(admin_client)["Drill machine"]["id"]
+    for who in (admin_client, manager_client):
+        res = who.patch(f"/api/tools/{tool}", json={"name": "Drill machine 13mm", "description": "Bosch"})
+        assert res.status_code == 200 and res.get_json()["tool"]["name"] == "Drill machine 13mm"
+        res = who.patch(f"/api/tools/{tool}", json={"name": "Drill machine", "description": "Hammer drill"})
+        assert res.status_code == 200
+    drill = _stock(admin_client)["Drill machine"]
+    assert (drill["in_store"], drill["description"]) == (5, "Hammer drill")
+    assert admin_client.patch(f"/api/tools/{tool}", json={"name": "hacksaw"}).status_code == 422       # another tool has that name
+    assert admin_client.patch(f"/api/tools/{tool}", json={"name": "  "}).status_code == 422
+    assert admin_client.patch("/api/tools/9999", json={"name": "x"}).status_code == 404
+    assert accounts_client.patch(f"/api/tools/{tool}", json={"name": "x"}).status_code == 403            # no tools access
+    entries = admin_client.get("/api/tools/entries").get_json()["entries"]
+    assert {e["tool_name"] for e in entries} == {"Drill machine", "Hacksaw"}
