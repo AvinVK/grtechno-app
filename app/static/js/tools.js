@@ -102,9 +102,45 @@
           h('span', { class: 'row-title' }, t.name),
           t.description ? h('span', { class: 'row-sub' }, t.description) : null,
           h('span', { class: 'row-sub' }, [`In store ${t.in_store}`, `With mistris ${t.with_mistris}`, t.under_repair ? `Under repair ${t.under_repair}` : null].filter(Boolean).join(' · ')),
-          t.holders.length ? h('span', { class: 'row-sub' }, t.holders.map((x) => `${x.name} ${x.qty}`).join(' · ')) : null),
+          t.holders.length ? h('span', { class: 'row-sub' }, t.holders.map((x) => `${x.name} ${x.qty}`).join(' · ')) : null,
+          info.can_write ? h('span', { class: 'bill-links' }, h('button', { type: 'button', class: 'link-btn', onclick: () => openEditTool(t) }, 'Edit')) : null),
         h('span', { class: 'row-value' }, String(t.total)))))
         : h('p', { class: 'empty-state' }, 'No tools or equipment yet. Tap + Add to stock to add the first one.'));
+  }
+
+  // Fix a tool's name or description - only the words; its counts are untouched, so it needs no approval.
+  function openEditTool(tool) {
+    const overlay = h('div', { class: 'confirm-overlay sheet-overlay' });
+    const form = h('form', { class: 'amount-sheet-form', novalidate: true });
+    const nameInput = h('input', { type: 'text', maxlength: 120, autocomplete: 'off', value: tool.name });
+    const descInput = h('input', { type: 'text', maxlength: 300, autocomplete: 'off', value: tool.description || '', placeholder: 'Optional' });
+    const errEl = h('p', { class: 'err', role: 'alert' });
+    const cancelBtn = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+    const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, 'Save');
+    const finish = closeOnBack(() => overlay.remove());
+    overlay.onclick = (e) => { if (e.target === overlay) finish(); };
+    cancelBtn.onclick = () => finish();
+    form.append(field('name', 'Tool or equipment name', nameInput), field('description', 'Description', descInput),
+      errEl, h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      saveBtn.disabled = true;
+      errEl.textContent = '';
+      showFieldErrors(form, {});
+      try {
+        await api(`/api/tools/${tool.id}`, { method: 'PATCH', body: { name: nameInput.value, description: descInput.value } });
+        finish();
+        toast('Saved');
+        await show();
+      } catch (err) {
+        if (err.fields) showFieldErrors(form, err.fields);
+        errEl.textContent = err.fields ? '' : err.message;
+        saveBtn.disabled = false;
+      }
+    };
+    overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true' }, h('h2', {}, 'Edit tool'), form));
+    document.body.append(overlay);
+    nameInput.focus();
   }
 
   /* ---------- the entry tabs ---------- */
