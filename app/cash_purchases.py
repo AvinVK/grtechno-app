@@ -27,13 +27,14 @@ from flask import Blueprint, abort, g, jsonify, render_template, request
 
 from . import project_cash
 from .accounts import spend_error
-from .constants import EXPENSE_HEADS, ON_CREDIT, PAYMENT_ACCOUNTS
-from .auth import PROJECT_MANAGER_ROLE_KEYS, can_manage_cash_purchases
+from .constants import EXPENSE_HEADS, ON_CREDIT, PAYMENT_ACCOUNTS, PROJECT_EXPENSE_CATEGORIES
+from .auth import PROJECT_MANAGER_ROLE_KEYS, can_add_project_expenses, can_manage_cash_purchases, visible_projects
 from .extensions import db
 from .fooding import FOODING_SOURCE, raise_auto_topup
 from .inventory import store_field, stores_for_client
+from .modules import can_write, has_module
 from .models import (
-    DEFAULT_STORE_ID, AdminPurchase, CashAccount, CashPurchase, CashRequest, CashTopup, FoodingEntry, Material, MaterialUnit, Supplier, Worker, settings_for_client, utcnow,
+    DEFAULT_STORE_ID, AdminPurchase, CashAccount, CashPurchase, CashRequest, CashTopup, FoodingEntry, Material, MaterialUnit, Project, Supplier, Tool, ToolEntry, Worker, settings_for_client, utcnow,
 )
 from .timeutil import today_local
 from .uploads import DOCUMENT_TYPES, UploadError, delete_upload, save_upload
@@ -207,17 +208,49 @@ def my_cash_purchases():
     if worker is None or not _in_cash_flow(g.user):
         abort(404)
     account = worker.cash_account
+    tools_on = can_write(g.user, "tools")
     return jsonify(
         account=account.to_dict() if account else None,
-        entries=[p.to_dict() for p in account.purchases] if account else [],
+        entries=_log_entries(account) if account else [],
         requests=[r.to_dict() for r in worker.cash_requests],
         can_request=_can_request_cash(worker),
+        # Tools & equipment is a category here only for someone who may buy tools (kohal, 2026-12-19).
+        tools=[{"name": t.name} for t in Tool.query.order_by(Tool.name)] if tools_on else None,
+        # Log project expense (kohal, 2026-12-19): only the projects that are running, and the kinds of expense to pick from.
+        projects=_running_projects() if _may_log_project_expense() else None, expense_categories=list(PROJECT_EXPENSE_CATEGORIES),
         materials=[{"name": m.name, "unit": m.unit} for m in Material.query.filter_by(is_active=True).order_by(Material.name)],
         suppliers=[name for (name,) in db.session.query(Supplier.name).order_by(Supplier.name)],
         units=[u.name for u in MaterialUnit.query.order_by(MaterialUnit.name)],
         stores=stores_for_client(),
         currency=settings_for_client()["currency"],
     )
+
+
+def _may_log_project_expense() -> bool:
+    return can_add_project_expenses(g.user) and has_module(g.user, "projects")
+
+
+def _running_projects():
+    rows = sorted(visible_projects().filter(Project.status == "running"), key=lambda p: p.code)
+    return [{"id": p.id, "code": p.code, "title": p.title} for p in rows]
+
+
+def _log_entries(account):
+    """The purchases in someone's Log purchase list. A tool purchase they logged is kept in Tools & equipment until the admin decides, so
+    while it waits (or after it was turned down) it is listed here too, marked as a tool; once approved it is an ordinary entry of
+    theirs, made then (app/tools.py's _settle_purchase)."""
+    rows = [(p.entry_date, p.created_at, p.to_dict()) for p in account.purchases]
+    mine = ToolEntry.query.filter(ToolEntry.kind == "purchase", ToolEntry.created_by_code == g.user.code,
+                                  ToolEntry.status.in_(("pending", "rejected"))).all()
+    for e in mine:
+        rows.append((e.entry_date, e.created_at, {
+            "id": e.id, "kind": "tool", "category": "tools", "status": e.status, "entry_date": e.entry_date.isoformat(),
+            "material_name": f"Tool \u00b7 {e.tool.name}", "quantity": e.qty, "unit": "", "amount": float(e.amount or 0),
+            "supplier": e.supplier, "note": e.remark, "gst_percent": 0, "gst_amount": 0, "bill_url": None, "store_name": None,
+            "project_code": None, "stocked": False,
+        }))
+    rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    return [r[2] for r in rows]
 
 
 def _own_pending_request(worker):

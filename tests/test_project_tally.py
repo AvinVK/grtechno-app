@@ -71,12 +71,12 @@ def test_any_project_takes_an_expense_of_each_category(client, admin_client):
     assert body["expense_categories"] == ["Transportation", "Travelling", "Core cutting", "Misc expenses"]
 
 
-def test_only_the_admin_and_accountant_add_and_only_the_admin_changes_or_removes(app, client, admin_client, accounts_client, manager_client):
-    """kohal, 2026-12-16: "admin and accountant can add expenses" - the accountant's waits for approval (test_expense_approval.py)."""
+def test_the_admin_accountant_and_manager_add_and_only_the_admin_changes_or_removes(app, client, admin_client, accounts_client, manager_client):
+    """kohal, 2026-12-16 and 2026-12-18: admin, accountant and project manager add expenses - theirs wait for approval (test_expense_approval.py)."""
     pid = make_project(client, admin_client)
     eid = _expense(admin_client, pid).get_json()["expenses"][0]["id"]
     assert accounts_client.get(f"/api/projects/{pid}").get_json()["can_add_expenses"] is True
-    assert _expense(manager_client, pid).status_code == 403
+    assert manager_client.get(f"/api/projects/{pid}").get_json()["can_add_expenses"] is True
     for who in (accounts_client, manager_client):
         assert who.patch(f"/api/projects/{pid}/tally-expenses/{eid}", json={"category": "Travelling", "amount": "1"}).status_code == 403
         assert who.delete(f"/api/projects/{pid}/tally-expenses/{eid}").status_code == 403

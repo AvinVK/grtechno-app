@@ -181,3 +181,37 @@ def test_the_total_expense_cost_adds_every_kind_and_leaves_out_what_is_waiting(c
     body = admin_client.get(f"/api/projects/{pid}").get_json()
     assert body["total_cost"] == 1700 == (body["total_material_cost"] + body["total_wage_expense"] + body["total_fooding_expense"]
                                           + body["total_tally_expense"] + body["total_commission"])
+
+
+def test_a_managers_expense_waits_and_then_comes_off_their_cash(client, admin_client, manager, manager_client):
+    pid = project_with_amount(client, admin_client, 100000)
+    wid = _cash(admin_client, manager)
+    body = _expense(manager_client, pid).get_json()
+    assert body["expenses"] == [] and [(w["material_name"], w["amount"]) for w in body["waiting_expenses"]] == [("Travelling", 700.0)]
+    assert _balance(admin_client, wid) == 5000
+    entry = _waiting(admin_client)[0]
+    assert _decide(manager_client, entry["id"]).status_code == 403                 # only the admin approves
+    assert _decide(admin_client, entry["id"]).status_code == 200
+    assert _balance(admin_client, wid) == 4300
+    assert admin_client.get(f"/api/projects/{pid}").get_json()["total_tally_expense"] == 700
+    assert [e for e in _ledger(admin_client) if e["amount"] == 700] == []          # no bank account is touched
+
+
+def test_log_project_expense_lists_only_running_projects_and_goes_through_the_cash_flow(client, admin_client, manager, manager_client, accounts_client):
+    running = project_with_amount(client, admin_client, 100000)
+    held = project_with_amount(client, admin_client, 50000)
+    assert admin_client.patch(f"/api/projects/{running}", json={"status": "running"}).status_code == 200
+    assert admin_client.patch(f"/api/projects/{held}", json={"status": "on_hold"}).status_code == 200
+    wid = _cash(admin_client, manager)
+
+    mine = manager_client.get("/api/cash-purchases/me").get_json()
+    assert [p["id"] for p in mine["projects"]] == [running]                              # not the one on hold
+    assert mine["expense_categories"] == ["Transportation", "Travelling", "Core cutting", "Misc expenses"]
+    assert accounts_client.get("/api/cash-purchases/me").status_code in (200, 404)
+
+    res = manager_client.post(f"/api/projects/{running}/tally-expenses", json={"category": "Transportation", "amount": "400", "note": ""})
+    assert res.status_code == 201
+    logged = [e for e in manager_client.get("/api/cash-purchases/me").get_json()["entries"] if e["project_code"]]
+    assert [(e["material_name"], e["amount"], e["status"]) for e in logged] == [("Transportation", 400.0, "pending")]
+    assert _balance(admin_client, wid) == 5000                                           # nothing leaves until the admin approves
+    assert manager_client.post(f"/api/projects/{running}/tally-expenses", json={"category": "Misc expenses", "amount": "50"}).status_code == 422   # Misc needs a note

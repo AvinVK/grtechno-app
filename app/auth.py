@@ -312,8 +312,10 @@ def can_manage_cash_purchases(user) -> bool:
 
 def can_add_project_expenses(user) -> bool:
     """Who may enter an expense on a project - transportation, travelling, core cutting and the rest - and change or remove one
-    (kohal, 2026-12-16: "admin and accountant can add expenses"). It can take money out of an account."""
-    return user.is_admin or user.role_key == "accounts"
+    (kohal, 2026-12-16: "admin and accountant can add expenses"; 2026-12-18: "project manager should be able to add expenses in project
+    but should go through the approval process"). Only the admin picks a bank account: anyone else's waits for the admin and comes out of
+    their own allocated cash (app/project_cash.py)."""
+    return user.is_admin or user.role_key == "accounts" or user.role_key in PROJECT_MANAGER_ROLE_KEYS
 
 
 def can_draft_work_plan(user) -> bool:

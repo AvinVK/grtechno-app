@@ -198,3 +198,33 @@ def test_a_tools_name_and_description_can_be_edited_without_touching_counts(admi
     assert accounts_client.patch(f"/api/tools/{tool}", json={"name": "x"}).status_code == 403            # no tools access
     entries = admin_client.get("/api/tools/entries").get_json()["entries"]
     assert {e["tool_name"] for e in entries} == {"Drill machine", "Hacksaw"}
+
+
+def test_a_tool_bought_from_log_purchase_lists_there_while_it_waits_and_once_after(admin_client, manager_client, accounts_client, manager):
+    wid = _cash(admin_client, manager, "20000")
+    _buy(admin_client, payment_account="GR BB")                                   # Drill machine is already a tool
+    # Tools & equipment is a category for whoever may buy tools, with the tools already on the list to pick from
+    mine = manager_client.get("/api/cash-purchases/me").get_json()
+    assert [t["name"] for t in mine["tools"]] == ["Drill machine"]
+    assert accounts_client.get("/api/cash-purchases/me").status_code in (200, 404)
+
+    entry_id = _buy(manager_client, qty="2", rate="500").get_json()["entry"]["id"]
+    waiting = manager_client.get("/api/cash-purchases/me").get_json()["entries"]
+    assert [(e["kind"], e["status"], e["material_name"], e["amount"]) for e in waiting if e.get("kind") == "tool"] == [("tool", "pending", "Tool · Drill machine", 1000)]
+
+    assert admin_client.post(f"/api/tools/entries/{entry_id}/approve").status_code == 200
+    done = manager_client.get("/api/cash-purchases/me").get_json()["entries"]
+    assert [e["status"] for e in done if e["material_name"] == "Tool · Drill machine"] == ["approved"]      # once, not twice
+    assert not [e for e in done if e.get("kind") == "tool"]
+    assert admin_client.get(f"/api/cash-purchases/{wid}").get_json()["account"]["remaining"] == 19000
+
+    rejected = _buy(manager_client, qty="1", rate="100").get_json()["entry"]["id"]
+    assert admin_client.post(f"/api/tools/entries/{rejected}/reject").status_code == 200
+    shown = [e for e in manager_client.get("/api/cash-purchases/me").get_json()["entries"] if e.get("kind") == "tool"]
+    assert [e["status"] for e in shown] == ["rejected"]
+
+
+def test_log_purchase_offers_tools_only_to_someone_who_may_buy_them(accounts_client):
+    res = accounts_client.get("/api/cash-purchases/me")
+    if res.status_code == 200:
+        assert res.get_json()["tools"] is None

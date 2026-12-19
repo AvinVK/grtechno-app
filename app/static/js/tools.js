@@ -32,7 +32,7 @@
     : s === 'rejected' ? h('span', { class: 'chip chip-off' }, 'Rejected') : null);
 
   // What one entry says, in a line.
-  function describe(e) {
+  function describe(e, withoutWho = false) {
     const base = {
       stock: [e.rate != null ? `${money(e.rate, info.currency)} each` : null],
       purchase: [e.supplier ? `From ${e.supplier}` : null, e.rate != null ? `${e.qty} × ${money(e.rate, info.currency)}` : null,
@@ -41,7 +41,7 @@
       remove: [`Taken from ${e.from_name}`, e.purpose],
       move: [`${e.from_name} → ${e.to_name}`, e.purpose],
     }[e.kind];
-    return [fmtDate(e.entry_date), ...base, e.remark || null, e.created_by ? `By ${e.created_by}` : null].filter(Boolean).join(' · ');
+    return [fmtDate(e.entry_date), ...base, e.remark || null, e.created_by && !withoutWho ? `By ${e.created_by}` : null].filter(Boolean).join(' · ');
   }
 
   function entryRow(e, withActions) {
@@ -76,8 +76,9 @@
       h('h3', {}, 'Waiting for approval'),
       h('ul', { class: 'card-group' }, rows.map((e) => h('li', { class: 'p-row' },
         h('span', { class: 'p-main' },
-          h('span', { class: 'row-title' }, `${{ purchase: 'Purchase', stock: 'Add to stock', assign: 'Assign', remove: 'Removal', move: 'Movement' }[e.kind]} · ${e.tool_name} × ${e.qty}`),
-          h('span', { class: 'row-sub' }, describe(e)),
+          // Who raised it leads the title, as on Purchase approval's own material requests.
+          h('span', { class: 'row-title' }, `${e.created_by ? `${e.created_by} · ` : ''}${{ purchase: 'Purchase', stock: 'Add to stock', assign: 'Assign', remove: 'Removal', move: 'Movement' }[e.kind]} · ${e.tool_name} × ${e.qty}`),
+          h('span', { class: 'row-sub' }, describe(e, true)),
           info.is_admin ? h('span', { class: 'approval-actions' },
             h('button', { class: 'btn small primary', type: 'button', onclick: () => decide(e, 'approve') }, 'Approve'),
             h('button', { class: 'btn small', type: 'button', onclick: () => decide(e, 'reject') }, 'Reject')) : null),

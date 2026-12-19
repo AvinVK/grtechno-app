@@ -1302,7 +1302,7 @@
     const P = data.project;
     const cur = data.currency;
     const rows = (data.expenses || []).filter((e) => e.kind === 'expense');
-    const canAdd = !!data.can_add_expenses;               // the admin and the accountant
+    const canAdd = !!data.can_add_expenses;               // the admin, the accountant and a project manager
 
     function tallyRow(e) {
       const part = (e.payments || [])[0];

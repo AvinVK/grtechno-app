@@ -1395,10 +1395,10 @@ def _tally_or_404(project, expense_id):
 
 
 def _expense_keepers_only():
-    """Entering these is the admin's and the accountant's (kohal, 2026-12-16: "admin and accountant can add expenses"). The accountant's
-    waits for the admin's approval and comes out of the accountant's own cash (app/project_cash.py)."""
+    """Entering these is the admin's, the accountant's and a project manager's (kohal, 2026-12-16 and 2026-12-18). Anyone but the admin's waits
+    for the admin's approval and comes out of their own cash (app/project_cash.py)."""
     if not can_add_project_expenses(g.user):
-        abort(403, "Only the admin or accountant can add expenses.")
+        abort(403, "Only the admin, accountant or a project manager can add expenses.")
 
 
 def _admin_changes_only():
