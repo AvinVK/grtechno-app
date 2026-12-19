@@ -433,13 +433,15 @@
     const sub = [fmtDate(e.entry_date), e.quantity != null ? `${e.quantity} ${e.unit || ''}`.trim() : null,
       e.gst_percent ? `incl. ${e.gst_percent}% GST` : null, e.supplier || null, e.note || null].filter(Boolean).join(' · ');
     const kind = e.project_code ? `Project expense · ${e.project_code}`
+      : e.category === 'tools' || String(e.material_name).startsWith('Tool \u00b7 ') ? 'Tools & equipment'
       : e.category === 'material' ? (e.stocked ? 'Material \u00b7 in stock' : 'Material') : 'Other expenses';
     return h('li', { class: 'p-row' },
       h('span', { class: `chip ${STATUS_CLASS[e.status]}` }, STATUS_LABEL[e.status]),
       h('span', { class: 'p-main' },
         h('span', { class: 'row-title' }, e.material_name),
         h('span', { class: 'row-sub' }, [kind, e.store_name, sub].filter(Boolean).join(' \u00b7 ')),
-        h('span', { class: 'bill-links' }, billControl(e, onChanged))),
+        // A tool purchase waiting in Tools & equipment has no bill to attach here.
+        e.kind === 'tool' ? null : h('span', { class: 'bill-links' }, billControl(e, onChanged))),
       h('span', { class: 'row-value' }, money(e.amount, cur)));
   }
 
@@ -454,12 +456,16 @@
     const dateInput = dateField(todayIso());
     // Material or other expenses - mandatory (kohal, 2026-11-04). A material purchase is stocked into
     // Inventory once approved, so it also needs a quantity and unit and suggests the names already there.
-    const categorySel = selectField([{ value: 'material', label: 'Material' }, { value: 'other', label: 'Other expenses' }], '',
+    const categorySel = selectField([{ value: 'material', label: 'Material' }, { value: 'other', label: 'Other expenses' },
+      ...(info.tools ? [{ value: 'tools', label: 'Tools & equipment' }] : [])], '',
       { title: 'Category', placeholder: 'Choose a category' });
     // Material: search the catalog or add a new one (a new name becomes a material once the purchase is approved);
     // Other expenses: just say what it was. Supplier works the same search-or-add way for both.
     const materialPick = searchAddField((info.materials || []).map((m) => ({ value: m.name, label: m.name, unit: m.unit })), '',
       { placeholder: 'Search or add a material' });
+    // Tools & equipment: the same search-or-add over the tools already on the list (a new name becomes a tool once approved).
+    const toolPick = searchAddField((info.tools || []).map((t) => ({ value: t.name, label: t.name })), '',
+      { placeholder: 'Search or add a tool' });
     const nameInput = h('input', { type: 'text', maxlength: 120, autocomplete: 'off' });
     const supplierPick = searchAddField(info.suppliers || [], '', { placeholder: 'Search or add a supplier' });
     const qtyInput = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off' });
@@ -471,7 +477,7 @@
     // The cost is before GST; the total shown is what comes off the balance. For a material it is per unit, times the quantity (kohal,
     // 2026-12-07) - with no quantity it counts once. Other expenses have no quantity, so their cost is the whole cost.
     const recalc = () => {
-      const base = LD.purchaseBase(amountInput.value, categorySel.value === 'material' ? qtyInput.value : '');
+      const base = LD.purchaseBase(amountInput.value, isCounted() ? qtyInput.value : '');
       totalInput.value = money(base + base * (Number(gstInput.value) || 0) / 100, info.currency);
     };
     [amountInput, gstInput, qtyInput].forEach((el) => el.addEventListener('input', recalc));
@@ -486,26 +492,45 @@
     cancelBtn.onclick = () => finish();
 
     const isMaterial = () => categorySel.value === 'material';
+    const isTools = () => categorySel.value === 'tools';
+    const isCounted = () => isMaterial() || isTools();       // bought by the piece/unit: cost is per one, times the quantity
+    const toolField = field('tool_pick', 'What did you buy', toolPick, { wide: true });
     const materialField = field('material_pick', 'Material', materialPick, { wide: true });
     // Live hint (kohal, 2026-11-14): a name typed in that looks like something already in stock.
     materialField.append(LD.similarMaterialHint(materialPick, { onUse: (m) => materialPick.choose(m.name) }));
     const plainField = field('material_name', 'What did you buy', nameInput, { wide: true });
     // GST is for material purchases only (kohal, 2026-11-04) - Other expenses keep the plain cost.
     const costField = field('amount', 'Cost', amountInput);
-    const gstRow = h('div', { class: 'field-row' }, field('gst_percent', 'GST %', gstInput), field('total', 'Total', totalInput));
+    const gstField = field('gst_percent', 'GST %', gstInput);
+    const totalField = field('total', 'Total', totalInput);
+    const gstRow = h('div', { class: 'field-row' }, gstField, totalField);
     const supplierPickField = field('supplier_pick', 'Supplier', supplierPick, { wide: true });
-    const qtyRow = h('div', { class: 'field-row' }, field('quantity', 'Quantity', qtyInput), field('unit', 'Unit', unitInput));
+    const unitField = field('unit', 'Unit', unitInput);
+    const qtyField = field('quantity', 'Quantity', qtyInput);
+    const qtyRow = h('div', { class: 'field-row' }, qtyField, unitField);
+    // A tool is counted in pieces with no GST or unit, so quantity, cost per piece and total sit side by side in one row.
+    const toolRow = h('div', { class: 'field-row' });
+    const dateRow = h('div', { class: 'field-row' }, costField, field('entry_date', 'Date', dateInput));
     const storeField = field('store_id', 'Into store', storeSel, { wide: true });
-    const stockHint = h('p', { class: 'hint' }, 'A material purchase is added to Inventory stock once it is approved.');
+    const stockHint = h('p', { class: 'hint' });
     const syncCategory = () => {
       storeField.hidden = !isMaterial();
-      supplierPickField.hidden = !isMaterial();
-      qtyRow.hidden = !isMaterial();
-      stockHint.hidden = !isMaterial();
+      supplierPickField.hidden = !isCounted();
+      qtyRow.hidden = !isCounted() || isTools();
+      toolRow.hidden = !isTools();
+      unitField.hidden = isTools();                  // tools are counted in pieces
+      stockHint.hidden = !isCounted();
+      stockHint.textContent = isTools() ? 'A tool purchase waits for the admin in Tools & equipment, and is added to its stock once approved.'
+        : 'A material purchase is added to Inventory stock once it is approved.';
       materialField.hidden = !isMaterial();
-      plainField.hidden = isMaterial();
-      gstRow.hidden = !isMaterial();
-      costField.querySelector('label').textContent = isMaterial() ? 'Cost per unit (before GST)' : 'Cost';
+      toolField.hidden = !isTools();
+      plainField.hidden = isCounted();
+      gstRow.hidden = !isCounted() || isTools();
+      gstField.hidden = !isMaterial();               // GST is for material only
+      // Move quantity, cost and total into the tools row, or back to where a material / other purchase has them.
+      if (isTools()) toolRow.append(qtyField, costField, totalField);
+      else { qtyRow.prepend(qtyField); dateRow.prepend(costField); gstRow.append(totalField); }
+      costField.querySelector('label').textContent = isMaterial() ? 'Cost per unit (before GST)' : (isTools() ? 'Cost per piece' : 'Cost');
       if (!isMaterial()) gstInput.value = '';
       recalc();
     };
@@ -521,7 +546,8 @@
         showFieldErrors(form, {});
         const pending = {};
         if (isMaterial() && materialPick.unresolved) pending.material_pick = 'Pick a material from the list, or tap + Add';
-        if (isMaterial() && supplierPick.unresolved) pending.supplier_pick = 'Pick a supplier from the list, or tap + Add';
+        if (isTools() && toolPick.unresolved) pending.tool_pick = 'Pick a tool from the list, or tap + Add';
+        if (isCounted() && supplierPick.unresolved) pending.supplier_pick = 'Pick a supplier from the list, or tap + Add';
         if (Object.keys(pending).length) { (showFieldErrors(form, pending) || errorBox).focus?.(); return; }
         // A new name that looks like something in stock - use that one, or go ahead with the new name.
         if (isMaterial() && materialPick.value && !materialPick.item) {
@@ -532,6 +558,17 @@
         }
         saveBtn.disabled = true;
         try {
+          // A tool purchase is kept in Tools & equipment, waiting for the admin there; the cash only comes off once approved.
+          if (isTools()) {
+            await api('/api/tools/purchases', {
+              method: 'POST', body: { name: toolPick.value, qty: qtyInput.value, rate: amountInput.value, supplier: supplierPick.value,
+                entry_date: dateInput.value, remark: noteInput.value },
+            });
+            toast('Sent to the admin for approval');
+            finish();
+            load();
+            return;
+          }
           await api('/api/cash-purchases/me', {
             method: 'POST', body: {
               category: categorySel.value, entry_date: dateInput.value, material_name: isMaterial() ? materialPick.value : nameInput.value,
@@ -547,20 +584,23 @@
           errorBox.hidden = false;
           const fields = { ...(err.fields || {}) };
           if (isMaterial() && fields.material_name) { fields.material_pick = fields.material_name; delete fields.material_name; }
+          if (isTools()) {                                       // the tools form names its fields differently
+            const rename = { name: 'tool_pick', qty: 'quantity', rate: 'amount', supplier: 'supplier_pick', remark: 'note' };
+            Object.keys(rename).forEach((k) => { if (fields[k]) { fields[rename[k]] = fields[k]; delete fields[k]; } });
+          }
           (showFieldErrors(form, fields) || errorBox).focus?.();
           saveBtn.disabled = false;
         }
       } },
-      h('p', { class: 'hint' }, 'If it is a material purchase, choose Material as the category.'),
+      h('p', { class: 'hint' }, info.tools ? 'Choose Material for materials, or Tools & equipment for tools.' : 'If it is a material purchase, choose Material as the category.'),
       errorBox,
       field('category', 'Category', categorySel, { wide: true }),
-      materialField, plainField,
+      materialField, toolField, plainField,
       unitList,
       storeField,
       qtyRow,
-      h('div', { class: 'field-row' },
-        costField,
-        field('entry_date', 'Date', dateInput)),
+      toolRow,
+      dateRow,
       gstRow,
       supplierPickField,
       field('note', 'Note', noteInput, { wide: true }),
@@ -622,12 +662,78 @@
         h('span', { class: 'row-sub' }, [fmtDate(r.created_at.slice(0, 10)), r.note || null].filter(Boolean).join(' · '))));
   }
 
-  function pillTabs(active) {
+  function pillTabs(active, data) {
     return h('div', { class: 'stage-filter', role: 'group', 'aria-label': 'Cash purchase section' },
       h('button', { type: 'button', class: 'filter-chip', 'aria-pressed': String(active === 'request'),
         onclick: () => { activeTab = 'request'; load(); } }, 'Request cash'),
       h('button', { type: 'button', class: 'filter-chip', 'aria-pressed': String(active === 'log'),
-        onclick: () => { activeTab = 'log'; load(); } }, 'Log purchase'));
+        onclick: () => { activeTab = 'log'; load(); } }, 'Log purchase'),
+      // Whoever may add a project's expenses gets a third tab for them (kohal, 2026-12-19).
+      data.projects ? h('button', { type: 'button', class: 'filter-chip', 'aria-pressed': String(active === 'expense'),
+        onclick: () => { activeTab = 'expense'; load(); } }, 'Log project expense') : null);
+  }
+
+  // Log project expense: which running project, what kind of expense, the cost and a note. It waits for the admin (Projects > Expense
+  // approval) and only then comes off this person's cash and lands on the project - the same route as "+ Add expense" inside a project.
+  function openExpenseSheet(info) {
+    const overlay = h('div', { class: 'confirm-overlay sheet-overlay' });
+    const projectSel = selectField((info.projects || []).map((p) => ({ value: String(p.id), label: `${p.code} \u00b7 ${p.title}` })), '',
+      { title: 'Project', placeholder: info.projects.length ? 'Choose a project' : 'No running projects' });
+    const categorySel = selectField((info.expense_categories || []).map((c) => ({ value: c, label: c })), '',
+      { title: 'Category', placeholder: 'Choose a category' });
+    const amountInput = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off' });
+    const noteInput = h('textarea', { rows: 2, maxlength: 300 });
+    const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
+    const cancelBtn = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+    const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, 'Send for approval');
+    const finish = closeOnBack(() => overlay.remove());
+    overlay.onclick = (ev) => { if (ev.target === overlay) finish(); };
+    cancelBtn.onclick = () => finish();
+
+    const form = h('form', { novalidate: true, class: 'amount-sheet-form',
+      onsubmit: async (ev) => {
+        ev.preventDefault();
+        errorBox.hidden = true;
+        showFieldErrors(form, {});
+        if (!projectSel.value) { (showFieldErrors(form, { project: 'Choose the project this expense is for' }) || errorBox).focus?.(); return; }
+        saveBtn.disabled = true;
+        try {
+          await api(`/api/projects/${projectSel.value}/tally-expenses`, {
+            method: 'POST', body: { category: categorySel.value, amount: amountInput.value, note: noteInput.value },
+          });
+          toast('Sent for approval');
+          finish();
+          load();
+        } catch (err) {
+          errorBox.textContent = err.message;
+          errorBox.hidden = false;
+          (showFieldErrors(form, err.fields || {}) || errorBox).focus?.();
+          saveBtn.disabled = false;
+        }
+      } },
+      errorBox,
+      field('project', 'Project', projectSel, { wide: true }),
+      field('category', 'Category', categorySel, { wide: true }),
+      field('amount', 'Cost', amountInput, { wide: true }),
+      field('note', 'Note', noteInput, { wide: true, hint: 'Needed for Misc expenses.' }),
+      h('p', { class: 'hint' }, 'It waits for the admin, and comes off your cash once approved.'),
+      h('div', { class: 'confirm-actions' }, cancelBtn, saveBtn));
+    overlay.append(h('div', { class: 'amount-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Log project expense' },
+      h('h2', {}, 'Log project expense'), form));
+    document.body.append(overlay);
+  }
+
+  function renderExpenseTab(data, cur) {
+    const a = data.account;
+    if (!a) return h('p', { class: 'hint' }, 'No cash has been given to you yet.');
+    const rows = data.entries.filter((e) => e.project_code);
+    return h('div', {},
+      h('div', { class: 'p-section-head' },
+        h('p', { class: 'wk-legend' }, `Given ${money(a.given_total, cur)} \u00b7 Spent ${money(a.spent_total, cur)} \u00b7 Remaining ${money(a.remaining, cur)}`),
+        h('button', { class: 'btn small', type: 'button', onclick: () => openExpenseSheet(data) }, '+ Log expense')),
+      rows.length
+        ? h('ul', { class: 'card-group' }, rows.map((e) => entryRow(e, cur, load)))
+        : h('p', { class: 'hint' }, 'No project expenses logged yet.'));
   }
 
   function renderRequestTab(data, cur) {
@@ -678,8 +784,9 @@
     // .append() itself (unlike h()) stringifies a bare null into the literal text "null" instead of
     // skipping it - h('div', ...) here filters it the same way every other null child in this app does.
     clear(body).append(h('div', {},
-      data.can_request ? pillTabs(activeTab) : null,
-      activeTab === 'request' ? renderRequestTab(data, cur) : renderLogTab(data, cur)));
+      data.can_request ? pillTabs(activeTab, data) : null,
+      activeTab === 'request' ? renderRequestTab(data, cur)
+        : activeTab === 'expense' && data.projects ? renderExpenseTab(data, cur) : renderLogTab(data, cur)));
   }
 
   load();
