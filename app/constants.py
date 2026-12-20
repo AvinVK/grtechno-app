@@ -11,7 +11,8 @@ CLOSED_STAGES = (WON, LOST)
 # schedule is saved again.
 # Three Dhanbad accounts added 2026-11-06 (kohal: "Cash Dhanbad, Yes bank, GR BB Dhanbad new"), written in capitals like the rest; GR YES BANK on 2026-11-21
 # (kohal: "add GR Yes bank account") - next to the other GR banks, and in addition to YES BANK, whose entries stay where they are.
-PAYMENT_ACCOUNTS = ["VK PP BB", "GR CANARA BANK", "VK GPAY SBI", "GR BB", "CASH", "GR BOB", "GR YES BANK", "CASH DHANBAD", "YES BANK", "GR BB DHANBAD NEW"]
+# CASH IN HAND DHANBAD added 2026-12-20 (kohal: "Cash in Hand Dhanbad - add this bank account to the list"), beside CASH DHANBAD, which stays as it is.
+PAYMENT_ACCOUNTS = ["VK PP BB", "GR CANARA BANK", "VK GPAY SBI", "GR BB", "CASH", "GR BOB", "GR YES BANK", "CASH DHANBAD", "CASH IN HAND DHANBAD", "YES BANK", "GR BB DHANBAD NEW"]
 PAYMENT_MODES = PAYMENT_ACCOUNTS
 # "Paid from" on an admin material purchase can be Credit (kohal, 2026-12-13): nothing leaves an account now, the amount is owed to the
 # supplier and shows beside their name on the Suppliers tab until it is paid. Not an account, so it is not in PAYMENT_ACCOUNTS.
@@ -41,6 +42,9 @@ PROJECT_DOCUMENT_TYPES = [
 # shows, and the name of the Service row (see Service in models.py) the adhoc project is filed under.
 # An adhoc project is not "running": it waits Unbilled until the stock for its items has been issued from
 # inventory, then it is Billed and closed (kohal, 2026-10-31).
+# Bills raised on a client from a project's Bills & payment tab (kohal, 2026-12-20), and how the client paid one.
+BILL_TYPES = [("ra", "RA bill"), ("final", "Final bill")]
+BILL_RECEIPT_MODES = ["Cheque", "NEFT / RTGS", "UPI", "Cash", "Other"]
 ADHOC_GST_RATES = [0, 5, 12, 18, 28]      # the GST slabs offered on an adhoc item
 ADHOC_STATUSES = ["unbilled", "billed"]
 

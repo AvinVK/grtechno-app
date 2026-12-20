@@ -318,6 +318,12 @@ def can_add_project_expenses(user) -> bool:
     return user.is_admin or user.role_key == "accounts" or user.role_key in PROJECT_MANAGER_ROLE_KEYS
 
 
+def can_manage_bills(user) -> bool:
+    """Who may see a project's bills and raise one (kohal, 2026-12-20: "admin and accountant"). Recording the money received against a bill is
+    the admin's alone, because it counts as money in on the Accounts page (app/billing.py)."""
+    return user.is_admin or user.role_key == "accounts"
+
+
 def can_draft_work_plan(user) -> bool:
     """Who may draft tomorrow's work assignments (kohal, 2026-10-19: "Next day work scheduling by project
     manager or by accountant or admin") - a project manager (any of PROJECT_MANAGER_ROLE_KEYS), the

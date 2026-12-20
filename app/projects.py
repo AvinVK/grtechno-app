@@ -12,7 +12,7 @@ from werkzeug.exceptions import abort
 
 from . import inventory as inv
 from .adhoc import _adhoc_kind, requested_names, stage_info, stock_options
-from .auth import PROJECT_MANAGER_ROLE_KEYS, can_add_project_expenses, visible_clients, visible_projects
+from .auth import PROJECT_MANAGER_ROLE_KEYS, can_add_project_expenses, can_manage_bills, visible_clients, visible_projects
 from .constants import (
     ACCEPTED_PAYMENT_MODES, PAUSE_REASONS, PAYMENT_ACCOUNTS, PAYMENT_MODES, PROJECT_ATTACHMENT_TYPES, PROJECT_DOCUMENT_TYPES, PROJECT_EXPENSE_CATEGORIES,
     PROJECT_STAGES,
@@ -525,6 +525,7 @@ def _detail(project):
             # client role") - a client's own read-only view of it lives entirely separately, in
             # app/client_portal.py, not through this page at all (a client never reaches /api/projects).
             "can_see_progress": g.user.is_admin,
+            "can_see_bills": can_manage_bills(g.user),         # the Bills part of the Bills & payment tab (app/billing.py)
         },
     }
     if can_assign:
