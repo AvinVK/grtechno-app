@@ -420,6 +420,10 @@ class Project(db.Model):
         "ProjectPayment", back_populates="project", cascade="all, delete-orphan",
         order_by="ProjectPayment.position, ProjectPayment.id",
     )
+    bills = db.relationship(
+        "ProjectBill", back_populates="project", cascade="all, delete-orphan",
+        order_by="ProjectBill.bill_date, ProjectBill.id",
+    )
     expenses = db.relationship(
         "ProjectExpense", back_populates="project", cascade="all, delete-orphan",
         order_by="ProjectExpense.entry_date.desc(), ProjectExpense.id.desc()",
@@ -647,6 +651,66 @@ class ProjectPayment(db.Model):
             "paid_date": self.paid_date.isoformat() if self.paid_date else None,
             "comments": self.comments,
         }
+
+
+class ProjectBill(db.Model):
+    """A bill (an RA bill, or the final one) raised on a client for work and material billed on a project (kohal, 2026-12-20). One line per bill.
+    The party, address and GST number are written onto the bill when it is raised - the client's own record can change later, the bill must not.
+    It stays open until receipts are recorded against it (ProjectBillPayment); nothing here moves money."""
+
+    __tablename__ = "project_bills"
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    bill_no = db.Column(db.String(60), nullable=False)
+    bill_date = db.Column(db.Date, nullable=False)
+    bill_type = db.Column(db.String(10), nullable=False, default="ra", server_default="ra")     # "ra" or "final"
+    po_no = db.Column(db.String(60), nullable=False, default="", server_default="")
+    po_date = db.Column(db.Date, nullable=True)
+    party_name = db.Column(db.String(160), nullable=False, default="", server_default="")
+    address = db.Column(db.Text, nullable=False, default="", server_default="")
+    gst_no = db.Column(db.String(20), nullable=False, default="", server_default="")
+    particulars = db.Column(db.String(300), nullable=False)
+    uom = db.Column(db.String(20), nullable=False, default="", server_default="")
+    qty = db.Column(db.Numeric(14, 3), nullable=False, default=0, server_default="0")
+    amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")          # before GST
+    gst_percent = db.Column(db.Numeric(5, 2), nullable=False, default=0, server_default="0")
+    gst_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    total_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    project = db.relationship("Project", back_populates="bills")
+    created_by = db.relationship("User", foreign_keys=[created_by_code])
+    payments = db.relationship(
+        "ProjectBillPayment", back_populates="bill", cascade="all, delete-orphan",
+        order_by="ProjectBillPayment.paid_date, ProjectBillPayment.id",
+    )
+
+
+class ProjectBillPayment(db.Model):
+    """Money received against one bill. `base_amount` + `gst_amount` is how much of the bill it settles; the client's TDS comes off that, so
+    `amount_received` (what reached the account) is smaller. Counts as money in on the Accounts page (app/accounts.py)."""
+
+    __tablename__ = "project_bill_payments"
+
+    id = db.Column(db.Integer, primary_key=True)
+    bill_id = db.Column(db.Integer, db.ForeignKey("project_bills.id", ondelete="CASCADE"), nullable=False, index=True)
+    base_percent = db.Column(db.Numeric(7, 3), nullable=False, default=0, server_default="0")
+    base_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    gst_percent = db.Column(db.Numeric(5, 2), nullable=False, default=0, server_default="0")
+    gst_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    tds_percent = db.Column(db.Numeric(5, 2), nullable=False, default=0, server_default="0")
+    tds_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    amount_received = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    payment_account = db.Column(db.String(40), nullable=False)
+    mode = db.Column(db.String(40), nullable=False, default="", server_default="")
+    paid_date = db.Column(db.Date, nullable=False)
+    created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    bill = db.relationship("ProjectBill", back_populates="payments")
+    created_by = db.relationship("User", foreign_keys=[created_by_code])
 
 
 class ProjectExpense(db.Model):

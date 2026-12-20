@@ -37,7 +37,7 @@
   // elsewhere, so it never depends on a fixed item count fitting a phone's width. Progress is admin-only
   // here (kohal, 2026-10-22: "visible only to admin and client role") - a client's own read-only view of
   // it is a completely separate page (app/client_portal.py), not reached through this tab bar at all.
-  const PROJECT_TABS = [['', 'Overview'], ['payments', 'Payment'], ['materials', 'Materials'], ['expense', 'Expense'], ['details', 'More details'], ['attendance', 'Attendance'], ['progress', 'Progress']];
+  const PROJECT_TABS = [['', 'Overview'], ['payments', 'Bills & payment'], ['materials', 'Materials'], ['expense', 'Expense'], ['details', 'More details'], ['attendance', 'Attendance'], ['progress', 'Progress']];
   // An adhoc order (a supply or refill of extinguishers, see app/adhoc.js) has no tabs - it is one page of four
   // stages (renderAdhocPage).
   let adhocProject = false;
@@ -1139,6 +1139,9 @@
 
     renderStepsList();
 
+    // Bills raised on the client (kohal, 2026-12-20) - only the admin and the accountant get this part (see static/js/bills.js).
+    const billsSection = data.dashboard.can_see_bills ? h('section', { class: 'p-section bills-section' }) : null;
+
     clear(view).append(h('div', { class: 'project-detail' },
       ...projectHead(P, c),
       projectTabs(P.id, 'payments', data.dashboard.can_see_progress),
@@ -1149,8 +1152,10 @@
         h('p', { class: 'hint' }, 'Split the net amount into payments, each tied to its own site milestone.'),
         stepsLabel,
         stepsList,
-        paySummary)));
+        paySummary),
+      billsSection));
     recalc();
+    if (billsSection) window.ProjectBills.render(billsSection, P, cur, payOverview);
     window.scrollTo(0, 0);
   }
 

@@ -5,7 +5,7 @@ was the reason (fooding, petrol, salary, wages etc)").
 Admin only. There is no ledger table of its own: every place that records money already says which account it went
 through (constants.PAYMENT_ACCOUNTS), so this page reads them all and lines them up -
 
-  Credits (money in):  project payments received, lead advances, self transfers in.
+  Credits (money in):  project payments received, bill payments received (after TDS), lead advances, self transfers in.
   Debits (money out):  salary and wages paid, salary advances given, commission paid (each part), fooding allotted, cash handed to an employee for purchases, petrol
                        paid out, inventory bought for cash, what the admin bought directly (admin purchases), payments made to
                        suppliers, self transfers out.
@@ -28,10 +28,10 @@ from decimal import Decimal
 from flask import Blueprint, abort, current_app, g, jsonify, render_template, request
 from sqlalchemy import true
 
-from .constants import ON_CREDIT, PAYMENT_ACCOUNTS
+from .constants import BILL_TYPES, ON_CREDIT, PAYMENT_ACCOUNTS
 from .extensions import db
 from .models import (
-    AccountOpening, AccountTransfer, Activity, AdminPurchase, CashPurchase, CommissionPayment, CashTopup, PetrolPayout, SalaryAdvance, SupplierPayment, ToolEntry, FoodingEntry, Lead, MaterialMovement, PetrolEntry, Project, ProjectPayment, User, WorkerPayment, settings_for_client,
+    AccountOpening, AccountTransfer, Activity, AdminPurchase, CashPurchase, CommissionPayment, CashTopup, PetrolPayout, SalaryAdvance, SupplierPayment, ToolEntry, FoodingEntry, Lead, MaterialMovement, PetrolEntry, Project, ProjectBillPayment, ProjectPayment, User, WorkerPayment, settings_for_client,
 )
 from .timeutil import to_local, today_local
 from .validation import Fields, api_errors, parse_money
@@ -138,6 +138,12 @@ def _all_rows(account):
     for p in ProjectPayment.query.filter(on(ProjectPayment.mode), ProjectPayment.paid_date.isnot(None)).all():
         rows.append(_row("credit", p.paid_date, p.amount, "Project payment", p.project.client.name,
                          f"{p.project.code} · {p.label}", account=p.mode, at=_payment_at(p, logged)))
+    # Money received against a bill raised on a project (app/billing.py): what reached the account, after the client's TDS.
+    for p in ProjectBillPayment.query.filter(on(ProjectBillPayment.payment_account)).all():
+        b = p.bill
+        rows.append(_row("credit", p.paid_date, p.amount_received, "Bill payment", b.project.client.name,
+                         f"{b.project.code} · {dict(BILL_TYPES).get(b.bill_type, 'Bill')} {b.bill_no}{' · TDS ' + _indian_money(p.tds_amount) if p.tds_amount else ''}",
+                         requested_by=p.created_by.name if p.created_by else None, account=p.payment_account, at=p.created_at))
     # A won lead's advance is carried over as its project's first payment ("Advance", see projects.create_project_from_lead) and counted
     # there, so the lead's own copy only counts while the lead has no project - otherwise the same money came in twice
     # (kohal, 2026-12-11).

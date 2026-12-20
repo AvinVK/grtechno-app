@@ -37,6 +37,7 @@ def create_app(config_object=Config):
     from .material_match import bp as material_match_bp
     from .clients import bp as clients_bp
     from .projects import bp as projects_bp
+    from .billing import bp as billing_bp
     from .attendance import bp as attendance_bp
     from .commissions import bp as commissions_bp
     from .fooding import bp as fooding_bp
@@ -82,6 +83,7 @@ def create_app(config_object=Config):
     app.register_blueprint(material_match_bp)
     app.register_blueprint(clients_bp)
     app.register_blueprint(projects_bp)
+    app.register_blueprint(billing_bp)
     app.register_blueprint(attendance_bp)
     app.register_blueprint(commissions_bp)
     app.register_blueprint(fooding_bp)

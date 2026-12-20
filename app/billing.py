@@ -1,0 +1,216 @@
+"""Bills on a project (kohal, 2026-12-20: "for running projects there are general cases where an RA bill is sent to get some amount of money and
+material billed ... a subtab of Billing in each project").
+
+A bill is raised from the project's Bills & payment tab by the admin or the accountant (auth.can_manage_bills): number, date, RA or final, the
+PO, the party (picked from the project's client), and one line - particulars, unit, quantity, amount, GST. It is open until money is recorded
+against it. Only the admin records what was received (it counts as money in on the Accounts page): which part of the bill's amount it pays
+(a % of the base amount), the GST on that part, the TDS the client held back, and what actually reached which account, when and how. A bill
+settled in parts shows each receipt and what is still left to receive.
+
+Nothing here touches the project's own payment schedule (ProjectPayment) or its "Remaining" figure."""
+
+from decimal import ROUND_HALF_UP, Decimal
+
+from flask import Blueprint, abort, g, jsonify, request
+
+from .auth import can_manage_bills
+from .constants import BILL_RECEIPT_MODES, BILL_TYPES, PAYMENT_ACCOUNTS
+from .extensions import db
+from .models import ProjectBill, ProjectBillPayment
+from .modules import check_module
+from .projects import _project_or_404
+from .timeutil import today_local
+from .validation import Fields, api_errors, parse_money
+
+bp = Blueprint("billing", __name__)
+api_errors(bp)
+
+TYPE_LABELS = dict(BILL_TYPES)
+CENT = Decimal("0.01")
+SNAP = Decimal("0.05")          # a receipt this close to everything that was left is taken as paying all of it (no 3-paise "open" bills)
+
+
+@bp.before_request
+def _billing_access():
+    check_module("projects")
+    if not can_manage_bills(g.user):
+        abort(403, "Only the admin or the accountant can see bills.")
+
+
+def _money(value) -> Decimal:
+    return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _percent(raw, errors, name, low=Decimal(0), high=Decimal(100), blank=Decimal(0)):
+    if raw in (None, ""):
+        return blank
+    try:
+        value = Decimal(str(raw))
+        if not value.is_finite() or value < low or value > high:
+            raise ValueError
+        return value
+    except (ValueError, ArithmeticError):
+        errors[name] = f"Enter a percentage from {low} to {high}"
+        return None
+
+
+def _settled(bill) -> Decimal:
+    """How much of the bill's total the receipts so far pay off: their base amount and GST (the TDS is part of what they settle)."""
+    return sum((p.base_amount + p.gst_amount for p in bill.payments), Decimal(0))
+
+
+def _payment_dict(p):
+    return {
+        "id": p.id, "paid_date": p.paid_date.isoformat(), "base_percent": float(p.base_percent), "base_amount": float(p.base_amount),
+        "gst_percent": float(p.gst_percent), "gst_amount": float(p.gst_amount), "tds_percent": float(p.tds_percent),
+        "tds_amount": float(p.tds_amount), "amount_received": float(p.amount_received), "payment_account": p.payment_account, "mode": p.mode,
+        "recorded_by": p.created_by.name if p.created_by else None,
+    }
+
+
+def bill_dict(bill) -> dict:
+    base_left = bill.amount - sum((p.base_amount for p in bill.payments), Decimal(0))
+    remaining = max(bill.total_amount - _settled(bill), Decimal(0))
+    paid = base_left <= 0
+    return {
+        "id": bill.id, "bill_no": bill.bill_no, "bill_date": bill.bill_date.isoformat(), "bill_type": bill.bill_type,
+        "type_label": TYPE_LABELS.get(bill.bill_type, "Bill"), "po_no": bill.po_no, "po_date": bill.po_date.isoformat() if bill.po_date else None,
+        "party_name": bill.party_name, "address": bill.address, "gst_no": bill.gst_no, "particulars": bill.particulars, "uom": bill.uom,
+        "qty": float(bill.qty), "amount": float(bill.amount), "gst_percent": float(bill.gst_percent), "gst_amount": float(bill.gst_amount),
+        "total_amount": float(bill.total_amount),
+        "created_by": bill.created_by.name if bill.created_by else None,
+        "payments": [_payment_dict(p) for p in bill.payments],
+        "received": float(sum((p.amount_received for p in bill.payments), Decimal(0))),
+        "tds_total": float(sum((p.tds_amount for p in bill.payments), Decimal(0))),
+        "base_left": float(max(base_left, Decimal(0))),
+        "remaining": float(Decimal(0) if paid else remaining),
+        "status": "paid" if paid else ("part" if bill.payments else "open"),
+    }
+
+
+def _client_address(client) -> str:
+    place = ", ".join(x for x in (client.city, client.state) if x)
+    if client.pincode:
+        place = f"{place} - {client.pincode}" if place else client.pincode
+    return "\n".join(x for x in (client.address, place) if x)
+
+
+def _bills_body(project) -> dict:
+    client = project.client
+    bills = [bill_dict(b) for b in project.bills]
+    return {
+        "bills": bills,
+        "can_record": g.user.is_admin,
+        "client": {"party_name": client.name, "address": _client_address(client), "gst_no": next((b.gst_no for b in reversed(project.bills) if b.gst_no), "")},
+        "bill_types": [{"value": v, "label": label} for v, label in BILL_TYPES],
+        "accounts": list(PAYMENT_ACCOUNTS), "modes": list(BILL_RECEIPT_MODES),
+        "totals": {"billed": float(sum((b.total_amount for b in project.bills), Decimal(0))),
+                   "received": round(sum(b["received"] for b in bills), 2), "remaining": round(sum(b["remaining"] for b in bills), 2)},
+    }
+
+
+@bp.get("/api/projects/<int:project_id>/bills")
+def list_bills(project_id):
+    return jsonify(_bills_body(_project_or_404(project_id)))
+
+
+@bp.post("/api/projects/<int:project_id>/bills")
+def add_bill(project_id):
+    project = _project_or_404(project_id)
+    payload = request.get_json(silent=True) if request.is_json else None
+    if not isinstance(payload, dict):
+        abort(415, "Send a JSON object")
+    f = Fields(payload)
+    f.text("bill_no", 60, required=True, label="the bill number")
+    f.date("bill_date")
+    f.choice("bill_type", [v for v, _label in BILL_TYPES])
+    f.text("po_no", 60)
+    f.date("po_date")
+    f.text("party_name", 160, required=True, label="the party name")
+    f.text("address", 600)
+    f.text("gst_no", 20)
+    f.text("particulars", 300, required=True, label="the particulars")
+    f.text("uom", 20, required=True, label="the unit")
+    errors = dict(f.errors)
+    for name in ("bill_no", "bill_date", "bill_type", "party_name", "particulars", "uom"):
+        if name not in f.data and name not in errors:
+            errors[name] = "Fill this in"
+    if f.data.get("bill_date") is None and "bill_date" not in errors:
+        errors["bill_date"] = "Pick the bill date"
+    if "gst_no" in f.data:
+        f.data["gst_no"] = f.data["gst_no"].upper().replace(" ", "")
+        if f.data["gst_no"] and (len(f.data["gst_no"]) != 15 or not f.data["gst_no"].isalnum()):
+            errors["gst_no"] = "A GST number is 15 letters and digits"
+    if f.data.get("bill_no") and any(b.bill_no.lower() == f.data["bill_no"].lower() for b in project.bills):
+        errors["bill_no"] = "This project already has a bill with that number"
+    qty = parse_money(payload.get("qty"), errors, "qty")
+    if qty is not None and qty <= 0:
+        errors["qty"] = "Enter a quantity greater than 0"
+    amount = parse_money(payload.get("amount"), errors, "amount")
+    if amount is not None and amount <= 0:
+        errors["amount"] = "Enter an amount greater than 0"
+    gst_percent = _percent(payload.get("gst_percent"), errors, "gst_percent")
+    if errors:
+        return jsonify(error="Check the highlighted fields", fields=errors), 422
+    gst_amount = _money(amount * gst_percent / 100)
+    bill = ProjectBill(
+        project=project, bill_no=f.data["bill_no"], bill_date=f.data["bill_date"], bill_type=f.data["bill_type"],
+        po_no=f.data.get("po_no", ""), po_date=f.data.get("po_date"), party_name=f.data["party_name"], address=f.data.get("address", ""),
+        gst_no=f.data.get("gst_no", ""), particulars=f.data["particulars"], uom=f.data["uom"], qty=qty, amount=amount,
+        gst_percent=_money(gst_percent), gst_amount=gst_amount, total_amount=amount + gst_amount, created_by_code=g.user.code,
+    )
+    db.session.add(bill)
+    db.session.commit()
+    return jsonify(_bills_body(project)), 201
+
+
+@bp.post("/api/projects/<int:project_id>/bills/<int:bill_id>/payments")
+def add_bill_payment(project_id, bill_id):
+    """Record money received against a bill. Admin only."""
+    if not g.user.is_admin:
+        abort(403, "Only the admin records a payment received.")
+    project = _project_or_404(project_id)
+    bill = ProjectBill.query.filter_by(id=bill_id, project_id=project.id).first_or_404()
+    payload = request.get_json(silent=True) if request.is_json else None
+    if not isinstance(payload, dict):
+        abort(415, "Send a JSON object")
+    f = Fields(payload)
+    f.date("paid_date")
+    f.choice("payment_account", PAYMENT_ACCOUNTS)
+    f.choice("mode", BILL_RECEIPT_MODES)
+    errors = dict(f.errors)
+    for name, message in (("paid_date", "Pick the date it was received"), ("payment_account", "Choose the account it came into"), ("mode", "Choose how it was paid")):
+        if name not in f.data and name not in errors:
+            errors[name] = message
+    if f.data.get("paid_date") is None and "paid_date" not in errors:
+        errors["paid_date"] = "Pick the date it was received"
+    elif f.data.get("paid_date") and f.data["paid_date"] > today_local():
+        errors["paid_date"] = "That day hasn't happened yet"
+    base_left = bill.amount - sum((p.base_amount for p in bill.payments), Decimal(0))
+    percent = _percent(payload.get("base_percent"), errors, "base_percent", low=Decimal("0.001"), blank=None)
+    if percent is None and "base_percent" not in errors:
+        errors["base_percent"] = "Enter how much of the bill's amount this pays, in %"
+    tds_percent = _percent(payload.get("tds_percent"), errors, "tds_percent")
+    if base_left <= 0:
+        errors["base_percent"] = "This bill is already fully paid"
+    base_amount = None
+    if percent is not None and "base_percent" not in errors:
+        base_amount = _money(bill.amount * percent / 100)
+        if abs(base_amount - base_left) <= SNAP:
+            base_amount = base_left                                   # pays everything that was left, to the paisa
+        elif base_amount > base_left:
+            errors["base_percent"] = f"That is more than what is left of this bill ({_money(base_left * 100 / bill.amount)}%)"
+    if errors:
+        return jsonify(error="Check the highlighted fields", fields=errors), 422
+    gst_amount = _money(base_amount * bill.gst_percent / 100)
+    tds_amount = _money(base_amount * tds_percent / 100)
+    received = base_amount + gst_amount - tds_amount
+    if received <= 0:
+        return jsonify(error="Check the highlighted fields", fields={"tds_percent": "The TDS can't be the whole amount"}), 422
+    db.session.add(ProjectBillPayment(
+        bill=bill, base_percent=(base_amount * 100 / bill.amount).quantize(Decimal("0.001")), base_amount=base_amount, gst_percent=bill.gst_percent,
+        gst_amount=gst_amount, tds_percent=tds_percent, tds_amount=tds_amount, amount_received=received,
+        payment_account=f.data["payment_account"], mode=f.data["mode"], paid_date=f.data["paid_date"], created_by_code=g.user.code,
+    ))
+    db.session.commit()
+    return jsonify(_bills_body(project)), 201
