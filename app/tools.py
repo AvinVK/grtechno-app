@@ -188,10 +188,19 @@ def _tool_picked(payload, errors):
 def overview():
     counts = tally()
     names = {w.id: w.name for w in Worker.query.filter_by(employment_type="daily_wages")}
+    # When each mistri was handed each tool (kohal, 2026-12-21: "not clear when and to whom its assigned"): the latest approved hand-over to them -
+    # given from the store or moved over from another mistri - and how many hand-overs there were, so the page can say "last given" when it isn't just one.
+    given = {}
+    for e in ToolEntry.query.filter(ToolEntry.status == "approved", ToolEntry.kind.in_(("assign", "move"))):
+        when, n = given.get((e.tool_id, e.to_worker_id), (None, 0))
+        given[(e.tool_id, e.to_worker_id)] = (e.entry_date if when is None or e.entry_date > when else when, n + 1)
     tools = []
     for t in Tool.query.order_by(Tool.name).all():
         c = counts.get(t.id, _empty())
-        holders = [{"worker_id": wid, "name": names.get(wid, "Former mistri"), "qty": n} for wid, n in c["held"].items() if n > 0]
+        holders = [{"worker_id": wid, "name": names.get(wid, "Former mistri"), "qty": n,
+                    "since": given[(t.id, wid)][0].isoformat() if (t.id, wid) in given else None,
+                    "hand_overs": given[(t.id, wid)][1] if (t.id, wid) in given else 0}
+                   for wid, n in c["held"].items() if n > 0]
         holders.sort(key=lambda r: r["name"].lower())
         out = sum(r["qty"] for r in holders)
         tools.append({"id": t.id, "name": t.name, "description": t.description, "in_store": c["store"], "with_mistris": out, "under_repair": c["repair"],

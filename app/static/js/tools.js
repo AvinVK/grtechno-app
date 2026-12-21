@@ -103,7 +103,9 @@
           h('span', { class: 'row-title' }, t.name),
           t.description ? h('span', { class: 'row-sub' }, t.description) : null,
           h('span', { class: 'row-sub' }, [`In store ${t.in_store}`, `With mistris ${t.with_mistris}`, t.under_repair ? `Under repair ${t.under_repair}` : null].filter(Boolean).join(' · ')),
-          t.holders.length ? h('span', { class: 'row-sub' }, t.holders.map((x) => `${x.name} ${x.qty}`).join(' · ')) : null,
+          // Who has it and since when - one line per mistri (the store count is 0 because they are out with these).
+          ...t.holders.map((x) => h('span', { class: 'row-sub' },
+            [`With ${x.name}`, `${x.qty} ${x.qty === 1 ? 'piece' : 'pieces'}`, x.since ? `${x.hand_overs > 1 ? 'last given' : 'given'} ${fmtDate(x.since)}` : null].filter(Boolean).join(' · '))),
           info.can_write ? h('span', { class: 'bill-links' }, h('button', { type: 'button', class: 'link-btn', onclick: () => openEditTool(t) }, 'Edit')) : null),
         h('span', { class: 'row-value' }, String(t.total)))))
         : h('p', { class: 'empty-state' }, 'No tools or equipment yet. Tap + Add to stock to add the first one.'));

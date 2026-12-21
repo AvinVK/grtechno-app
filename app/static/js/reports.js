@@ -173,8 +173,8 @@
     const mine = picked[report.key] = picked[report.key] || {};
     const today = new Date().toLocaleDateString('en-CA');
     Object.assign(mine, { kind: mine.kind || 'all', from: mine.from || `${today.slice(0, 8)}01`, to: mine.to || today, account: mine.account || '' });
-    const excel = h('a', { class: 'btn primary', download: '', href: '#' }, 'Download Excel');
-    const pdf = h('a', { class: 'btn', download: '', href: '#' }, 'Download PDF');
+    const excel = h('a', { class: 'btn primary', download: '', href: '#' }, 'Excel');
+    const pdf = h('a', { class: 'btn', download: '', href: '#' }, 'PDF');
     const body = h('div', { class: 'transactions-report' });
     const filters = h('div', { class: 'inventory-filters' });
     let ticket = 0;
@@ -202,8 +202,7 @@
       to.addEventListener('change', () => { mine.to = to.value || mine.to; draw(); });
       acct.addEventListener('change', () => { mine.account = acct.value || ''; draw(); });
       filters.append(h('div', { class: 'field-row' }, field('from', 'From', from), field('to', 'To', to)),
-        field('account', 'Account', acct),
-        h('div', { class: 'acct-actions' }, excel, pdf));
+        h('div', { class: 'field-row inv-row' }, field('account', 'Account', acct), excel, pdf));
     }
 
     const entryRow = (e, cur) => h('li', { class: 'p-row' },
@@ -333,9 +332,8 @@
       h('div', { class: 'project-detail' },
         h('p', { class: 'hint' }, report.about),
         h('div', { class: 'inventory-filters' },
-          field('month', 'Month', monthSel),
-          ...filterFields,
-          h('div', { class: 'acct-actions' }, link)),
+          h('div', { class: 'field-row inv-row' }, field('month', 'Month', monthSel), link),
+          filterFields.length ? h('div', { class: 'field-row' }, ...filterFields) : null),
         chips, body)));
     draw();
   }

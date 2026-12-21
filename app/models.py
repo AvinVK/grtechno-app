@@ -677,6 +677,8 @@ class ProjectBill(db.Model):
     gst_percent = db.Column(db.Numeric(5, 2), nullable=False, default=0, server_default="0")
     gst_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
     total_amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    # The bill itself - a PDF or a photo of the copy sent to the client (kohal, 2026-12-21: "give bill upload option"); optional, attached any time.
+    bill_filename = db.Column(db.String(80), nullable=True)
     created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
