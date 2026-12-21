@@ -49,11 +49,14 @@ def mistris():
     return Worker.query.filter_by(employment_type="daily_wages").order_by(Worker.name).all()
 
 
-def tally(extra=None):
+def tally(extra=None, until=None):
     """Where every tool is, from the approved entries: {tool_id: {"store": n, "repair": n, "held": {worker_id: n}}}. `extra` is one more entry to count as if
-    it were approved, for asking whether approving it would work."""
+    it were approved, for asking whether approving it would work. `until` counts only what happened on or before that day (the Tools report, as at a month end)."""
     counts = {}
-    rows = ToolEntry.query.filter_by(status="approved").all()
+    query = ToolEntry.query.filter_by(status="approved")
+    if until is not None:
+        query = query.filter(ToolEntry.entry_date <= until)
+    rows = query.all()
     if extra is not None:
         rows.append(extra)
     for e in rows:
