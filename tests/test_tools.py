@@ -242,3 +242,23 @@ def test_log_purchase_offers_tools_only_to_someone_who_may_buy_them(accounts_cli
     res = accounts_client.get("/api/cash-purchases/me")
     if res.status_code == 200:
         assert res.get_json()["tools"] is None
+
+
+def test_a_typed_tool_name_is_checked_against_the_tools_already_there(admin_client, manager_client):
+    _buy(admin_client, name="Angle grinder", payment_account="GR BB")
+    _buy(admin_client, name="Drill 25mm bit", payment_account="GR BB")
+    raju = _mistri()
+    grinder = _stock(admin_client)["Angle grinder"]["id"]
+    assert _entry(admin_client, "assignments", grinder, 2, to_worker_id=raju).status_code == 201
+
+    def similar(name, client=admin_client):
+        res = client.get("/api/tools/similar", query_string={"name": name})
+        assert res.status_code == 200
+        return [(m["name"], m["stock_qty"]) for m in res.get_json()["matches"]]
+
+    assert similar("Angel grinder") == [("Angle grinder", 5)]                 # a slip of the pen - counted wherever the five are (3 in store, 2 out)
+    assert similar("grinder angle") == [("Angle grinder", 5)]                 # the words the other way round
+    assert similar("Anglegrinder") == [("Angle grinder", 5)]                  # spacing
+    assert similar("Drill 50mm bit") == []                                    # a different size is a different tool
+    assert similar("Hammer") == [] and similar("an") == [] and similar("") == []
+    assert similar("Angel grinder", manager_client) == [("Angle grinder", 5)]    # whoever may use the Tools page
