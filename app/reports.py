@@ -461,9 +461,19 @@ def _inventory_filename(args):
     return filename(args)
 
 
-def _expenses_report(year, month, head="all"):
+def _expenses_report(year, month, head="all", buyer="all"):
     from . import expenses_report
-    return expenses_report.expenses_report(year, month, head)
+    return expenses_report.expenses_report(year, month, head, buyer)
+
+
+def _bills_report(year, month):
+    from . import bills_report
+    return bills_report.bills_report(year, month)
+
+
+def _buyer_options():
+    from . import expenses_report
+    return expenses_report.buyer_options()
 
 
 def _fooding_report(year, month):
@@ -498,8 +508,11 @@ REPORTS = {
                 "build": payroll_report},
     "projects": {"title": "Projects", "about": "For each project: material used, attendance, daily wages and fooding, other expenses and commission, with totals to date.",
                  "build": projects_report, "filters": [{"key": "status", "label": "Project status", "options": PROJECT_STATUS_OPTIONS}]},
+    "bills": {"title": "Bills", "about": "The bills raised on each project: billed, received after TDS and still left to receive, with every bill's details and every payment received in the month.",
+              "build": _bills_report},
     "expenses": {"title": "Expenses", "about": "What was spent on each expense type - office, travelling, fooding, stationery, bank EMI and the rest - with every entry and the account it was paid from.",
-                 "build": _expenses_report, "filters": [{"key": "head", "label": "Expense type", "options": HEAD_OPTIONS}]},
+                 "build": _expenses_report, "filters": [{"key": "head", "label": "Expense type", "options": HEAD_OPTIONS},
+                                                        {"key": "buyer", "label": "Purchased by", "options": _buyer_options}]},
     "fooding": {"title": "Fooding", "about": "Each employee's fooding balance: money credited, the daily food, what they spent on other things and whether the admin approved it.",
                 "build": _fooding_report},
     "petrol": {"title": "Petrol", "about": "Rides claimed at the kilometre rate: what was approved, paid and is still owed to each employee, with every ride and payment.",
@@ -518,6 +531,11 @@ def page():
     return render_template("reports.html")
 
 
+def _options(f):
+    """A filter's choices - a fixed list, or (like Purchased by, which is whoever has been given cash) worked out when asked."""
+    return f["options"]() if callable(f["options"]) else f["options"]
+
+
 @bp.get("/api/reports")
 def list_reports():
     today = today_local()
@@ -526,7 +544,7 @@ def list_reports():
     for _ in range(24):                                         # this month and the 23 before it
         months.append({"value": f"{y}-{m:02d}", "label": _month_label(y, m)})
         y, m = (y, m - 1) if m > 1 else (y - 1, 12)
-    return jsonify(reports=[{"key": k, "title": r["title"], "about": r["about"], "filters": r.get("filters", []), "range": r.get("range", False), "pdf": "pdf" in r}
+    return jsonify(reports=[{"key": k, "title": r["title"], "about": r["about"], "filters": [{**f, "options": _options(f)} for f in r.get("filters", [])], "range": r.get("range", False), "pdf": "pdf" in r}
                             for k, r in REPORTS.items()],
                    months=months, current=months[0]["value"])
 
@@ -543,8 +561,9 @@ def _picked(report):
     year, month = _month_or_default(request.args.get("month"))
     chosen = {}
     for f in report.get("filters", []):                         # each filter is optional (first option) but never a guess
-        value = request.args.get(f["key"]) or f["options"][0]["value"]
-        if value not in {o["value"] for o in f["options"]}:
+        options = _options(f)
+        value = request.args.get(f["key"]) or options[0]["value"]
+        if value not in {o["value"] for o in options}:
             abort(422, f"Pick a valid {f['label'].lower()}")
         chosen[f["key"]] = value
     return year, month, chosen

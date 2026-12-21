@@ -116,3 +116,47 @@ def test_the_expenses_report_totals_each_type_and_can_be_narrowed_to_one(admin_c
     wb = openpyxl.load_workbook(io.BytesIO(only.data), data_only=True)
     assert [r[2] for r in _rows(wb, "Expenses")[1:]] == ["Loan"]
     assert admin_client.get("/api/reports/expenses", query_string={"month": "2026-11", "head": "Nonsense"}).status_code == 422
+
+
+def test_the_expenses_report_can_be_narrowed_to_who_bought_it(admin_client):
+    from app.models import CashAccount, CashPurchase
+    admin_client.post("/api/admin-purchases", json={"category": "other", "expense_head": "Office expenses", "material_name": "Tea", "amount": "500",
+                                                    "payment_account": "GR BB", "entry_date": "2026-11-03"})
+    asha = Worker(name="Asha Cash", category="manpower", employment_type="regular")
+    ravi = Worker(name="Ravi Cash", category="manpower", employment_type="regular")
+    db.session.add_all([asha, ravi])
+    db.session.flush()
+    accounts = {w.name: CashAccount(worker_id=w.id, given_total=5000) for w in (asha, ravi)}
+    db.session.add_all(accounts.values())
+    db.session.flush()
+
+    def bought(who, name, amount, day, status="approved", category="other", project_id=None):
+        db.session.add(CashPurchase(account=accounts[who], entry_date=day, material_name=name, amount=amount, category=category, status=status, project_id=project_id))
+    bought("Asha Cash", "Auto fare", 120, date(2026, 11, 4))
+    bought("Ravi Cash", "Lunch for site", 300, date(2026, 11, 6))
+    bought("Ravi Cash", "Still waiting", 999, date(2026, 11, 7), status="pending")        # not real spending yet
+    bought("Ravi Cash", "Cement", 777, date(2026, 11, 8), category="material")           # stock, has its own report
+    bought("Ravi Cash", "Site transport", 555, date(2026, 11, 9), project_id=1)           # a project expense: the Projects report
+    bought("Ravi Cash", "Last month", 111, date(2026, 10, 9))
+    db.session.commit()
+
+    listed = {f["key"]: f["options"] for f in next(r for r in admin_client.get("/api/reports").get_json()["reports"] if r["key"] == "expenses")["filters"]}
+    assert [o["label"] for o in listed["buyer"]] == ["Everyone", "Admin (paid from an account)", "Asha Cash", "Ravi Cash"]
+
+    def detail(**args):
+        res = admin_client.get("/api/reports/expenses", query_string={"month": "2026-11", **args})
+        assert res.status_code == 200
+        wb = openpyxl.load_workbook(io.BytesIO(res.data), data_only=True)
+        return [(r[2], r[1], r[6], r[7], r[4]) for r in _rows(wb, "Expenses")[1:]], wb
+
+    everyone, wb = detail()
+    assert everyone == [("Tea", "Office expenses", "GR BB", "Admin", 500.0), ("Auto fare", "(no type)", "Cash given to Asha Cash", "Asha Cash", 120.0),
+                        ("Lunch for site", "(no type)", "Cash given to Ravi Cash", "Ravi Cash", 300.0)]
+    people = {r[0]: r[1:] for r in _rows(wb, "Summary") if r[0] in ("Admin", "Asha Cash", "Ravi Cash")}
+    assert people == {"Admin": [1, 500.0], "Asha Cash": [1, 120.0], "Ravi Cash": [1, 300.0]}
+    assert detail(buyer="admin")[0] == [everyone[0]]
+    assert detail(buyer=f"worker-{ravi.id}")[0] == [everyone[2]]
+    assert detail(buyer=f"worker-{ravi.id}", head="Office expenses")[0] == []            # an employee's purchase has no type
+    assert detail(head="Office expenses")[0] == [everyone[0]]
+    assert admin_client.get("/api/reports/expenses", query_string={"month": "2026-11", "buyer": "worker-99999"}).status_code == 422
+    assert admin_client.get("/api/reports/expenses/view", query_string={"month": "2026-11", "buyer": f"worker-{asha.id}"}).status_code == 200

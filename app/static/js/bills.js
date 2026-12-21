@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const { h, clear, api, toast, field, showFieldErrors, selectField, dateField, closeOnBack } = window.LD;
+  const { h, clear, api, toast, field, showFieldErrors, selectField, dateField, closeOnBack, confirm } = window.LD;
 
   const rupees = (v, cur) => `${cur}${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(Number(v) || 0)}`;
   const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -17,6 +17,16 @@
   };
   const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const STATUS = { open: ['Open', 'hold'], part: ['Part paid', 'sent'], paid: ['Paid', 'done'] };
+
+  const FILE_TYPES = 'image/jpeg,image/png,image/webp,application/pdf';
+
+  async function uploadFile(projectId, billId, file) {
+    const body = new FormData();
+    body.append('bill', file);
+    const res = await fetch(`/api/projects/${projectId}/bills/${billId}/file`, { method: 'POST', body, credentials: 'same-origin' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not upload the bill');
+  }
 
   const readOnly = (value = '') => h('input', { type: 'text', readonly: true, tabindex: '-1', value });
 
@@ -73,6 +83,7 @@
     const gstPct = numberIn({ placeholder: '0', value: '18', max: '100' });
     const gstAmt = readOnly();
     const total = readOnly();
+    const billFile = h('input', { type: 'file', accept: FILE_TYPES });
     const recalc = () => {
       const base = num(amount.value);
       const gst = round2(base * num(gstPct.value) / 100);
@@ -93,7 +104,8 @@
       field('particulars', 'Particulars', particulars),
       h('div', { class: 'field-row' }, field('uom', 'UOM', uom), field('qty', 'Qty', qty)),
       h('div', { class: 'field-row' }, field('amount', `Amount (${cur})`, amount), field('gst_percent', 'GST %', gstPct)),
-      h('div', { class: 'field-row' }, field('gst_amount', 'GST amt', gstAmt), field('total_amount', 'Total amt', total)));
+      h('div', { class: 'field-row' }, field('gst_amount', 'GST amt', gstAmt), field('total_amount', 'Total amt', total)),
+      field('bill_file', 'Bill copy (PDF or photo, optional)', billFile));
     const { finish, scroll } = openDrawer({ eyebrow: P.code, title: 'Add bill', body, foot: saveBtn, focus: billNo });
 
     saveBtn.onclick = async () => {
@@ -101,11 +113,17 @@
       showFieldErrors(scroll, {});
       saveBtn.disabled = true;
       try {
-        await api(`/api/projects/${P.id}/bills`, { method: 'POST', body: {
+        const added = await api(`/api/projects/${P.id}/bills`, { method: 'POST', body: {
           bill_no: billNo.value, bill_date: billDate.value, bill_type: typeSel.value, po_no: poNo.value, po_date: poDate.value || null,
           party_name: party.value, address: address.value, gst_no: gstNo.value, particulars: particulars.value, uom: uom.value,
           qty: qty.value, amount: amount.value, gst_percent: gstPct.value } });
-        toast('Bill added');
+        // The bill is saved by now; its file goes up second, so a file that won't upload never costs the typed-in bill.
+        let fileError = null;
+        if (billFile.files.length) {
+          try { await uploadFile(P.id, added.added_id, billFile.files[0]); } catch (err) { fileError = err.message; }
+        }
+        if (fileError) toast(`Bill added, but its file didn't upload: ${fileError}. Add it from the bill.`, true);
+        else toast('Bill added');
         finish();
         reload();
       } catch (err) {
@@ -218,13 +236,29 @@
         h('dt', {}, `GST ${pct(bill.gst_percent)}`), h('dd', {}, rupees(bill.gst_amount, cur)),
         h('dt', {}, 'Total'), h('dd', {}, rupees(bill.total_amount, cur)),
         bill.created_by ? [h('dt', {}, 'Raised by'), h('dd', {}, bill.created_by)] : null));
+    // The bill itself: view it, or attach it now if it wasn't to hand when the bill was raised (a new file replaces the old one).
+    const picker = (label) => {
+      const input = h('input', { type: 'file', accept: FILE_TYPES, hidden: true });
+      input.onchange = async () => {
+        if (!input.files.length) return;
+        try { await uploadFile(P.id, bill.id, input.files[0]); toast('Bill file saved'); reload(); } catch (err) { toast(err.message, true); }
+      };
+      return h('label', { class: 'link-btn' }, label, input);
+    };
+    const fileRow = h('div', { class: 'bill-links' },
+      bill.file_url ? h('a', { href: bill.file_url, target: '_blank', rel: 'noopener noreferrer', class: 'link-btn' }, 'View bill') : null,
+      picker(bill.file_url ? 'Replace' : 'Upload bill'),
+      bill.file_url ? h('button', { type: 'button', class: 'link-btn', onclick: async () => {
+        if (!await confirm('Remove the file from this bill? The bill itself stays.', { ok: 'Remove', danger: true })) return;
+        try { await api(`/api/projects/${P.id}/bills/${bill.id}/file`, { method: 'DELETE' }); toast('Bill file removed'); reload(); } catch (err) { toast(err.message, true); }
+      } }, 'Remove') : null);
     return h('li', { class: 'bill-card' },
       h('div', { class: 'bill-card-head' },
         h('span', { class: 'bill-card-title' }, `${bill.type_label} · ${bill.bill_no}`),
         h('span', { class: `chip chip-p-${tone}` }, statusLabel)),
       h('p', { class: 'bill-card-meta' }, poLine),
       h('p', { class: 'bill-card-meta' }, bill.particulars),
-      timeline, details,
+      timeline, details, fileRow,
       data.can_record && bill.status !== 'paid'
         ? h('button', { class: 'btn small', type: 'button', onclick: () => openReceive(P, bill, data, cur, reload) }, 'Payment received') : null);
   }

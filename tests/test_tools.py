@@ -107,6 +107,20 @@ def test_assign_remove_and_move_count_by_quantity(admin_client):
     assert [(m["name"], m["total"], [(i["tool_name"], i["qty"]) for i in m["items"]]) for m in people] == [("Raju Mistri", 1, [("Drill machine", 1)])]
 
 
+def test_the_stock_says_when_each_mistri_was_given_the_tool(admin_client):
+    _buy(admin_client, payment_account="GR BB")
+    raju, sunil = _mistri("Raju Mistri"), _mistri("Sunil Mistri")
+    tool = _stock(admin_client)["Drill machine"]["id"]
+    assert _entry(admin_client, "assignments", tool, 2, to_worker_id=raju, entry_date="2026-12-10").status_code == 201
+    assert _stock(admin_client)["Drill machine"]["holders"][0]["since"] == "2026-12-10"
+    assert _stock(admin_client)["Drill machine"]["holders"][0]["hand_overs"] == 1
+    # a second hand-over to the same mistri, and one moved over to another: each shows its latest date and how many hand-overs
+    assert _entry(admin_client, "assignments", tool, 1, to_worker_id=raju, entry_date="2026-12-15").status_code == 201
+    assert _entry(admin_client, "movements", tool, 1, from_worker_id=raju, to_worker_id=sunil, purpose="Site shifted", entry_date="2026-12-18").status_code == 201
+    holders = {h["name"]: (h["qty"], h["since"], h["hand_overs"]) for h in _stock(admin_client)["Drill machine"]["holders"]}
+    assert holders == {"Raju Mistri": (2, "2026-12-15", 2), "Sunil Mistri": (1, "2026-12-18", 1)}
+
+
 def test_only_daily_wage_employees_are_mistris(admin_client):
     _buy(admin_client, payment_account="GR BB")
     salaried = Worker(name="Salaried Sam", category="manpower", employment_type="regular")

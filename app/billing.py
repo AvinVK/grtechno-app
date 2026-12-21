@@ -20,6 +20,7 @@ from .models import ProjectBill, ProjectBillPayment
 from .modules import check_module
 from .projects import _project_or_404
 from .timeutil import today_local
+from .uploads import DOCUMENT_TYPES, UploadError, delete_upload, save_upload
 from .validation import Fields, api_errors, parse_money
 
 bp = Blueprint("billing", __name__)
@@ -78,6 +79,7 @@ def bill_dict(bill) -> dict:
         "party_name": bill.party_name, "address": bill.address, "gst_no": bill.gst_no, "particulars": bill.particulars, "uom": bill.uom,
         "qty": float(bill.qty), "amount": float(bill.amount), "gst_percent": float(bill.gst_percent), "gst_amount": float(bill.gst_amount),
         "total_amount": float(bill.total_amount),
+        "file_url": f"/uploads/project_bills/{bill.bill_filename}" if bill.bill_filename else None,
         "created_by": bill.created_by.name if bill.created_by else None,
         "payments": [_payment_dict(p) for p in bill.payments],
         "received": float(sum((p.amount_received for p in bill.payments), Decimal(0))),
@@ -161,7 +163,42 @@ def add_bill(project_id):
     )
     db.session.add(bill)
     db.session.commit()
-    return jsonify(_bills_body(project)), 201
+    return jsonify({**_bills_body(project), "added_id": bill.id}), 201
+
+
+def _bill_or_404(project, bill_id):
+    bill = db.session.get(ProjectBill, bill_id)
+    if bill is None or bill.project_id != project.id:
+        abort(404, "That bill no longer exists")
+    return bill
+
+
+@bp.post("/api/projects/<int:project_id>/bills/<int:bill_id>/file")
+def attach_bill_file(project_id, bill_id):
+    """Attach the bill itself (a PDF or a photo) - when it is raised or later; a new file replaces the old one."""
+    bill = _bill_or_404(_project_or_404(project_id), bill_id)
+    files = request.files.getlist("bill")
+    if not files:
+        abort(422, "Choose a file")
+    try:
+        filename = save_upload(files[0], "project_bills", allowed=DOCUMENT_TYPES)
+    except UploadError as err:
+        abort(422, err.message)
+    if bill.bill_filename:
+        delete_upload("project_bills", bill.bill_filename)
+    bill.bill_filename = filename
+    db.session.commit()
+    return jsonify(bill=bill_dict(bill)), 201
+
+
+@bp.delete("/api/projects/<int:project_id>/bills/<int:bill_id>/file")
+def remove_bill_file(project_id, bill_id):
+    bill = _bill_or_404(_project_or_404(project_id), bill_id)
+    if bill.bill_filename:
+        delete_upload("project_bills", bill.bill_filename)
+        bill.bill_filename = None
+        db.session.commit()
+    return jsonify(bill=bill_dict(bill))
 
 
 @bp.post("/api/projects/<int:project_id>/bills/<int:bill_id>/payments")

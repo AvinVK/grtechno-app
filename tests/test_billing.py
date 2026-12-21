@@ -1,5 +1,8 @@
 """Bills on a project (kohal, 2026-12-20): raised by the admin or the accountant, settled in parts by receipts only the admin records."""
 
+import io
+
+import pytest
 from test_projects import make_project
 
 
@@ -102,3 +105,71 @@ def test_a_percentage_a_few_paise_short_of_all_that_is_left_still_closes_the_bil
     assert _receive(admin_client, pid, bill_id, base_percent="33.333", tds_percent="0").status_code == 201
     done = _receive(admin_client, pid, bill_id, base_percent="66.667", tds_percent="0").get_json()["bills"][0]
     assert (done["status"], done["remaining"], done["base_left"]) == ("paid", 0, 0)
+
+
+@pytest.fixture
+def _own_upload_dir(app, tmp_path):
+    app.config["UPLOAD_DIR"] = tmp_path
+    return tmp_path
+
+
+def _file(client, pid, bill_id, content=b"%PDF-1.4 bill", name="bill.pdf", mime="application/pdf"):
+    return client.post(f"/api/projects/{pid}/bills/{bill_id}/file", data={"bill": (io.BytesIO(content), name, mime)}, content_type="multipart/form-data")
+
+
+def test_a_bill_can_carry_its_file_which_can_be_replaced_and_removed(client, admin_client, accounts_client, manager_client, _own_upload_dir):
+    pid = make_project(client, admin_client)
+    added = _bill(admin_client, pid).get_json()
+    bill_id = added["added_id"]
+    assert added["bills"][0]["file_url"] is None
+
+    first = _file(admin_client, pid, bill_id)
+    assert first.status_code == 201, first.get_json()
+    url = first.get_json()["bill"]["file_url"]
+    assert url.startswith("/uploads/project_bills/") and url.endswith(".pdf")
+    assert admin_client.get(url).data == b"%PDF-1.4 bill"
+    assert _bills(admin_client, pid)["bills"][0]["file_url"] == url
+
+    second = _file(accounts_client, pid, bill_id, b"\x89PNG...", "scan.png", "image/png").get_json()["bill"]["file_url"]       # the accountant may too
+    assert second != url and second.endswith(".png")
+    assert not (_own_upload_dir / "project_bills" / url.rsplit("/", 1)[1]).exists()            # the replaced file is gone
+
+    assert _file(admin_client, pid, bill_id, b"x", "a.exe", "application/x-msdownload").status_code == 422
+    assert admin_client.post(f"/api/projects/{pid}/bills/{bill_id}/file", data={}, content_type="multipart/form-data").status_code == 422
+    assert _file(manager_client, pid, bill_id).status_code in (403, 404)
+    assert _file(admin_client, pid, bill_id + 99).status_code == 404
+
+    assert admin_client.delete(f"/api/projects/{pid}/bills/{bill_id}/file").get_json()["bill"]["file_url"] is None
+    assert list((_own_upload_dir / "project_bills").iterdir()) == []
+
+
+def test_the_bills_report_shows_billed_received_and_left_for_each_project_as_at_the_month_end(client, admin_client, manager_client):
+    openpyxl = pytest.importorskip("openpyxl")
+    pid = make_project(client, admin_client)
+    first = _bill(admin_client, pid, bill_no="RA-01", bill_date="2026-11-10").get_json()["added_id"]          # 1,18,000
+    _bill(admin_client, pid, bill_no="FIN-01", bill_type="final", bill_date="2026-12-05", amount="50000")      # 59,000
+    assert _receive(admin_client, pid, first, base_percent="50", tds_percent="10", paid_date="2026-11-20").status_code == 201     # 54,000 net
+    assert _receive(admin_client, pid, first, base_percent="25", tds_percent="0", paid_date="2026-12-08").status_code == 201       # 29,500 net
+
+    def book(month):
+        res = admin_client.get("/api/reports/bills", query_string={"month": month})
+        assert res.status_code == 200, res.data
+        wb = openpyxl.load_workbook(io.BytesIO(res.data), data_only=True)
+        return wb, {name: [list(r) for r in wb[name].iter_rows(values_only=True)] for name in wb.sheetnames}
+
+    wb, sheets = book("2026-12")
+    assert wb.sheetnames == ["Summary", "Bills", "Receipts"]
+    project = next(r for r in sheets["Summary"] if r[0] and str(r[0]).startswith("PRJ-"))
+    # 3 columns of who, then bills raised, billed, received, TDS, left, billed in the month, received in the month
+    assert project[3:10] == [2, 177000.0, 83500.0, 5000.0, 59000.0 + 29500.0, 59000.0, 29500.0]
+    assert sheets["Summary"][-1][4:8] == [177000.0, 83500.0, 5000.0, 88500.0]
+    bills = {r[2]: r for r in sheets["Bills"][1:]}
+    assert (bills["RA-01"][3], bills["RA-01"][16], bills["RA-01"][17], bills["RA-01"][19], bills["RA-01"][20]) == ("RA bill", 118000.0, 83500.0, 29500.0, "Part paid")
+    assert (bills["FIN-01"][3], bills["FIN-01"][19], bills["FIN-01"][20], bills["FIN-01"][22]) == ("Final bill", 59000.0, "Open", "No")
+    assert [(r[2], r[9], r[10]) for r in sheets["Receipts"][1:]] == [("RA-01", 29500.0, "GR BB")]                  # only December's receipt
+
+    _, earlier = book("2026-11")                                  # as it stood at the end of November: FIN-01 not raised yet, 25% not received yet
+    assert [r[2] for r in earlier["Bills"][1:]] == ["RA-01"]
+    assert earlier["Bills"][1][17:21] == [54000.0, 5000.0, 59000.0, "Part paid"][:2] + [59000.0, "Part paid"]          # received, TDS, left, status
+    assert admin_client.get("/api/reports/bills/view", query_string={"month": "2026-12"}).status_code == 200
+    assert manager_client.get("/api/reports/bills").status_code == 403
