@@ -1,6 +1,8 @@
 """Tools and equipment (kohal, 2026-12-17): counted by quantity, a project manager's entries wait for the admin and change nothing until
 approved, a manager's purchase comes out of their own cash (never a bank account), the admin's names one and shows in Accounts."""
 
+from datetime import date
+
 from app.extensions import db
 from app.models import Worker
 from app.timeutil import today_local
@@ -262,3 +264,47 @@ def test_a_typed_tool_name_is_checked_against_the_tools_already_there(admin_clie
     assert similar("Drill 50mm bit") == []                                    # a different size is a different tool
     assert similar("Hammer") == [] and similar("an") == [] and similar("") == []
     assert similar("Angel grinder", manager_client) == [("Angle grinder", 5)]    # whoever may use the Tools page
+
+
+def test_the_tools_report_shows_where_every_tool_stood_at_the_month_end_and_what_happened_in_it(admin_client, manager_client, manager):
+    import io
+
+    import pytest
+    openpyxl = pytest.importorskip("openpyxl")
+    _buy(admin_client, name="Drill machine", qty="5", rate="2000", payment_account="GR BB", entry_date="2026-11-10")            # 10,000
+    _buy(admin_client, name="Angle grinder", qty="2", rate="1500", payment_account="GR BB", entry_date="2026-12-02")            # 3,000
+    raju, sunil = _mistri("Raju Mistri"), _mistri("Sunil Mistri")
+    drill = _stock(admin_client)["Drill machine"]["id"]
+    assert _entry(admin_client, "assignments", drill, 2, to_worker_id=raju, entry_date="2026-11-15").status_code == 201
+    assert _entry(admin_client, "movements", drill, 1, from_worker_id=raju, to_worker_id=sunil, purpose="Site shifted", entry_date="2026-12-05").status_code == 201
+    assert _entry(admin_client, "removals", drill, 1, from_worker_id=raju, purpose="Motor burnt", entry_date="2026-12-09").status_code == 201
+    assert _entry(manager_client, "assignments", drill, 1, to_worker_id=sunil, entry_date="2026-12-10").status_code == 201            # waits: not counted
+    stocked = admin_client.post("/api/tools/stock", json={"name": "Hammer", "qty": 4, "entry_date": "2026-12-03", "description": ""})
+    assert stocked.status_code == 201, stocked.get_json()
+
+    def book(month):
+        res = admin_client.get("/api/reports/tools", query_string={"month": month})
+        assert res.status_code == 200, res.data
+        wb = openpyxl.load_workbook(io.BytesIO(res.data), data_only=True)
+        return wb, {name: [list(r) for r in wb[name].iter_rows(values_only=True)] for name in wb.sheetnames}
+
+    wb, sheets = book("2026-12")
+    assert wb.sheetnames == ["Summary", "Purchases", "Stock additions", "Movements", "With mistris"]
+    table = {r[0]: r[2:] for r in sheets["Summary"] if r[0] in ("Drill machine", "Angle grinder", "Hammer", "Total")}
+    # in store, with mistris, under repair, total, bought in month, added in month, spent in month
+    assert table["Drill machine"] == [3, 1, 1, 5, 0, 0, 0.0]                  # 5 bought, 2 given out, 1 moved (still out), 1 to repair
+    assert table["Angle grinder"] == [2, 0, 0, 2, 2, 0, 3000.0]
+    assert table["Hammer"] == [4, 0, 0, 4, 0, 4, 0.0]
+    assert table["Total"][:4] == [9, 1, 1, 11]
+    assert [(r[1], r[2], r[4], r[6]) for r in sheets["Purchases"][1:]] == [("Angle grinder", 2, 3000.0, "GR BB")]               # December only
+    assert [(r[1], r[2]) for r in sheets["Stock additions"][1:]] == [("Hammer", 4)]
+    assert [(r[1], r[2], r[3], r[4], r[5]) for r in sheets["Movements"][1:]] == [
+        ("Drill machine", "Moved between mistris", 1, "Raju Mistri", "Sunil Mistri"),
+        ("Drill machine", "Taken back (damaged / for repair)", 1, "Raju Mistri", None)]                                    # the waiting one is not here
+    assert [(r[0], r[1], r[2], r[3].date()) for r in sheets["With mistris"][1:]] == [("Sunil Mistri", "Drill machine", 1, date(2026, 12, 5))]
+
+    _, november = book("2026-11")                                     # as at the end of November: only the drill, 2 of them out with Raju
+    nov = {r[0]: r[2:6] for r in november["Summary"] if r[0] in ("Drill machine", "Angle grinder", "Hammer")}
+    assert nov == {"Drill machine": [3, 2, 0, 5]}
+    assert admin_client.get("/api/reports/tools/view", query_string={"month": "2026-12"}).status_code == 200
+    assert manager_client.get("/api/reports/tools").status_code == 403

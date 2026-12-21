@@ -471,6 +471,11 @@ def _bills_report(year, month):
     return bills_report.bills_report(year, month)
 
 
+def _tools_report(year, month):
+    from . import tools_report
+    return tools_report.tools_report(year, month)
+
+
 def _buyer_options():
     from . import expenses_report
     return expenses_report.buyer_options()
@@ -510,6 +515,8 @@ REPORTS = {
                  "build": projects_report, "filters": [{"key": "status", "label": "Project status", "options": PROJECT_STATUS_OPTIONS}]},
     "bills": {"title": "Bills", "about": "The bills raised on each project: billed, received after TDS and still left to receive, with every bill's details and every payment received in the month.",
               "build": _bills_report},
+    "tools": {"title": "Tools & equipment", "about": "Where every tool is at the end of the month - in the store, with mistris or under repair - and what was bought, added, given out, taken back and moved in it.",
+              "build": _tools_report},
     "expenses": {"title": "Expenses", "about": "What was spent on each expense type - office, travelling, fooding, stationery, bank EMI and the rest - with every entry and the account it was paid from.",
                  "build": _expenses_report, "filters": [{"key": "head", "label": "Expense type", "options": HEAD_OPTIONS},
                                                         {"key": "buyer", "label": "Purchased by", "options": _buyer_options}]},
