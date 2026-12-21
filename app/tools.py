@@ -20,6 +20,7 @@ from . import project_cash
 from .accounts import spend_error
 from .constants import PAYMENT_ACCOUNTS
 from .extensions import db
+from .material_match import MIN_LENGTH, THRESHOLD, similarity
 from .models import CashPurchase, Supplier, Tool, ToolEntry, Worker, settings_for_client, utcnow
 from .modules import can_write, check_module
 from .timeutil import today_local
@@ -212,6 +213,19 @@ def overview():
         payment_accounts=list(PAYMENT_ACCOUNTS) if g.user.is_admin else [], is_admin=g.user.is_admin, can_write=can_write(g.user, "tools"),
         my_cash=float(own.remaining) if own is not None else None, currency=settings_for_client()["currency"],
         waiting=ToolEntry.query.filter_by(status="pending").count() if g.user.is_admin else 0)
+
+
+@bp.get("/api/tools/similar")
+def similar():
+    """The tools already on the list whose names look like a typed one (kohal, 2026-12-21: the same duplicate warning materials have - "Angel grinder"
+    against "Angle grinder", "grinder angle", spacing and a letter or two out; see app/material_match.py for how names are compared). Most alike first."""
+    name = request.args.get("name", "")[:120].strip()
+    if len(name) < MIN_LENGTH:
+        return jsonify(matches=[])
+    counts = tally()
+    found = sorted(((similarity(name, t.name), t) for t in Tool.query.all()), key=lambda x: (-x[0], x[1].name.lower()))
+    return jsonify(matches=[{"id": t.id, "code": "", "name": t.name, "unit": "", "stock_qty": (lambda c: c["store"] + sum(c["held"].values()) + c["repair"])(counts.get(t.id, _empty())),
+                             "score": round(score, 2)} for score, t in found[:3] if score >= THRESHOLD])
 
 
 @bp.patch("/api/tools/<int:tool_id>")

@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const { $, h, clear, api, toast, confirm, money, field, showFieldErrors, selectField, searchField, searchAddField, dateField, closeOnBack } = window.LD;
+  const { $, h, clear, api, toast, confirm, plural, money, similarMaterialHint, checkSimilarMaterial, field, showFieldErrors, selectField, searchField, searchAddField, dateField, closeOnBack } = window.LD;
   const view = $('#view');
 
   const TABS = [['', 'Stock'], ['purchase', 'Purchase'], ['assign', 'Assign'], ['remove', 'Removal'], ['move', 'Movement'], ['mistri', 'By mistri']];
@@ -20,6 +20,30 @@
 
   let info = null;           // the tools, mistris and who is looking
   let entries = [];
+  let stockQuery = '';       // what is typed in the Stock search - kept when the page redraws after a save
+
+  /* Searching the stock (kohal, 2026-12-21: "give search option in tool same as in material"). Forgiving, like the materials' own name matching: the
+     words can come in any order ("grinder angle" finds "Angle grinder"), spacing and a letter or two out are fine ("welding mashine"), and a figure
+     in the name is split from its unit ("25mm" is "25 mm"). Every word typed has to be found in the tool's name or description. */
+  const wordsOf = (text) => String(text || '').toLowerCase().replace(/(\d)([a-z])/g, '$1 $2').replace(/([a-z])(\d)/g, '$1 $2').replace(/[^a-z0-9. ]+/g, ' ').split(/\s+/).filter(Boolean);
+  const isNumber = (w) => /^[0-9.]+$/.test(w);
+  const withinOne = (a, b) => {                                  // one letter wrong, missing, extra or swapped with its neighbour
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+    if (i === a.length && i === b.length) return true;
+    if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+    const [longer, shorter] = a.length > b.length ? [a, b] : [b, a];
+    return longer.slice(i + 1) === shorter.slice(i);
+  };
+  const wordFound = (q, words) => words.some((w) => w.includes(q) || (!isNumber(q) && q.length >= 4 && (withinOne(q, w) || withinOne(q, w.slice(0, q.length)))));
+  const toolMatches = (tool, query) => {
+    const asked = wordsOf(query);
+    if (!asked.length) return true;
+    const words = wordsOf(`${tool.name} ${tool.description || ''}`);
+    const squashed = words.join('');
+    return asked.every((q) => wordFound(q, words) || squashed.includes(q));      // "walchaser"-style spacing: run the words together
+  };
 
   const tabsBar = (active) => h('div', { class: 'stage-filter', role: 'group', 'aria-label': 'Tools section' },
     TABS.map(([slug, label]) => h('a', { class: 'filter-chip', href: slug ? `#${slug}` : '#', 'aria-current': active === slug ? 'page' : null }, label)));
@@ -95,10 +119,29 @@
   }
 
   function stockList(rows) {
-    return h('section', { class: 'p-section' },
+    const search = h('input', { type: 'search', placeholder: 'Search tools', 'aria-label': 'Search tools' });
+    search.value = stockQuery;
+    const count = h('p', { class: 'result-count', 'aria-live': 'polite' });
+    const list = h('ul', { class: 'card-group' });
+    const refresh = () => {
+      stockQuery = search.value;
+      const shown = rows.filter((t) => toolMatches(t, search.value));
+      count.textContent = search.value.trim() ? `${shown.length} of ${plural(rows.length, 'tool', 'tools')}` : plural(rows.length, 'tool', 'tools');
+      clear(list).append(...shown.map(toolRow));
+      if (!shown.length) list.append(h('li', {}, h('p', { class: 'empty-state' }, 'No tools match this search.')));
+    };
+    search.oninput = refresh;
+    const section = h('section', { class: 'p-section' },
       h('div', { class: 'p-section-head' }, h('h3', {}, 'Stock'),
         info.can_write ? h('button', { class: 'btn small', type: 'button', onclick: () => openSheet('stock') }, '+ Add to stock') : null),
-      rows.length ? h('ul', { class: 'card-group' }, rows.map((t) => h('li', { class: 'p-row' },
+      rows.length ? [h('div', { class: 'filters' }, search), count, list]
+        : h('p', { class: 'empty-state' }, 'No tools or equipment yet. Tap + Add to stock to add the first one.'));
+    if (rows.length) refresh();
+    return section;
+  }
+
+  function toolRow(t) {
+    return h('li', { class: 'p-row' },
         h('span', { class: 'p-main' },
           h('span', { class: 'row-title' }, t.name),
           t.description ? h('span', { class: 'row-sub' }, t.description) : null,
@@ -107,8 +150,7 @@
           ...t.holders.map((x) => h('span', { class: 'row-sub' },
             [`With ${x.name}`, `${x.qty} ${x.qty === 1 ? 'piece' : 'pieces'}`, x.since ? `${x.hand_overs > 1 ? 'last given' : 'given'} ${fmtDate(x.since)}` : null].filter(Boolean).join(' · '))),
           info.can_write ? h('span', { class: 'bill-links' }, h('button', { type: 'button', class: 'link-btn', onclick: () => openEditTool(t) }, 'Edit')) : null),
-        h('span', { class: 'row-value' }, String(t.total)))))
-        : h('p', { class: 'empty-state' }, 'No tools or equipment yet. Tap + Add to stock to add the first one.'));
+        h('span', { class: 'row-value' }, String(t.total)));
   }
 
   // Fix a tool's name or description - only the words; its counts are untouched, so it needs no approval.
@@ -179,18 +221,23 @@
     const form = h('form', { class: 'amount-sheet-form', novalidate: true });
     const controls = {};
     const add = (name, label, control, opts) => { controls[name] = control; form.append(field(name, label, control, opts)); return control; };
+    const similarHint = (nameBox) => similarMaterialHint(nameBox, { ...SIMILAR, onUse: (m) => nameBox.choose(String(m.id)), describe: (m) => m.name });
     const text = (max, extra = {}) => h('input', { type: 'text', maxlength: max, autocomplete: 'off', ...extra });
     const qtyInput = () => h('input', { type: 'number', min: '1', step: '1', inputmode: 'numeric', value: '1' });
     const noMistris = !mistris.length && !['purchase', 'stock'].includes(kind);
+    // The same duplicate warning materials have, for a tool's name (kohal, 2026-12-21): a line under the box as it is typed, and a question on saving.
+    const SIMILAR = { endpoint: '/api/tools/similar', noun: 'tool', detail: (m) => `${m.stock_qty} in total` };
 
     if (kind === 'stock') {
       add('name', 'Tool or equipment name', searchAddField(allTools, '', { placeholder: 'Search or add a tool' }));
+      form.lastChild.append(similarHint(controls.name));
       add('description', 'Description', text(300, { placeholder: 'Optional' }));
       add('qty', 'Qty', qtyInput());
       add('rate', 'Rate', h('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal', placeholder: 'Optional' }));
     } else if (kind === 'purchase') {
       const tools = searchAddField(allTools.map((t) => ({ value: t.value, label: t.label })), '', { placeholder: 'Search or add a tool' });
       add('name', 'Tool or equipment name', tools);
+      form.lastChild.append(similarHint(tools));
       add('description', 'Description', text(300, { placeholder: 'Optional' }));
       add('qty', 'Qty', qtyInput());
       add('rate', 'Rate', h('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal' }));
@@ -239,6 +286,13 @@
       const body = {};
       for (const name of Object.keys(controls)) body[name] = valueOf(name);
       try {
+        // A new name that looks like a tool already on the list: ask before making a second one (the same name as one on the list is not new).
+        const typed = body.name;
+        if (['purchase', 'stock'].includes(kind) && typed && !controls.name.item && !allTools.some((t) => t.label.toLowerCase() === typed.toLowerCase())) {
+          const choice = await checkSimilarMaterial(typed, { ...SIMILAR, newLabel: `Add \u201c${typed}\u201d as a new tool` });
+          if (!choice) { saveBtn.disabled = false; return; }
+          if (choice.use) { controls.name.choose(String(choice.use.id)); body.name = choice.use.name; }
+        }
         const res = await api(`/api/tools/${KIND_URL[kind]}`, { method: 'POST', body });
         finish();
         toast(res.entry.status === 'pending' ? 'Sent for approval' : 'Saved');
