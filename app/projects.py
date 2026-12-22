@@ -473,7 +473,7 @@ def _detail(project):
     own_cash = None if g.user.is_admin else project_cash.cash_account_of(g.user)
     body = {
         "project": project.to_dict(detail=True),
-        "client": {"id": client.id, "name": client.name, "contact_name": client.contact_name, "phone": client.phone},
+        "client": {"id": client.id, "name": client.name, "contact_name": client.contact_name, "phone": client.phone, "gst_no": client.gst_no},
         "statuses": PROJECT_STATUSES,
         "currency": settings_for_client()["currency"],
         "payment_modes": PAYMENT_MODES,

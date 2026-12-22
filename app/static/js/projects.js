@@ -1629,6 +1629,9 @@
           h('span', { class: 'p-label' }, 'Client'),
           canOpenClients ? h('a', { class: 'p-client-name', href: `/clients#c${c.id}` }, c.name) : h('span', { class: 'p-client-name' }, c.name)),
         c.phone ? h('a', { class: 'btn small', href: `tel:${c.phone.replace(/[^\d+]/g, '')}` }, 'Call') : null,
+        // The client's own GST number (kohal, 2026-12-22), set on the client; without one, a way to go and add it.
+        c.gst_no ? h('p', { class: 'hint' }, `Client GST no.: ${c.gst_no}`)
+          : h('p', { class: 'hint' }, 'Client GST no. not added yet. ', canOpenClients ? h('a', { href: `/clients#c${c.id}/edit` }, 'Add it') : null),
         site ? h('p', { class: 'hint' }, `Site: ${site}${P.site_pincode ? ` - ${P.site_pincode}` : ''}`) : null),
       form, papers));
     recalcFinish();

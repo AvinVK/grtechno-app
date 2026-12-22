@@ -58,9 +58,14 @@ def _fields(payload):
     f.text("district", 80)
     f.text("city", 120)
     f.text("address", 400)
+    f.text("gst_no", 20)
     f.text("notes", 5000)
     if f.data.get("pincode") and not PINCODE_RE.fullmatch(f.data["pincode"]):
         f.errors["pincode"] = "Enter a 6-digit pincode"
+    if "gst_no" in f.data and "gst_no" not in f.errors:
+        f.data["gst_no"] = f.data["gst_no"].upper().replace(" ", "")
+        if f.data["gst_no"] and (len(f.data["gst_no"]) != 15 or not f.data["gst_no"].isalnum()):
+            f.errors["gst_no"] = "A GST number is 15 letters and digits"
     return f
 
 
