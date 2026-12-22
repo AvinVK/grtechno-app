@@ -62,11 +62,10 @@
 
   /* ---------- Add bill / Edit bill ---------- */
 
-  // `bill` is given to correct one that is already there (kohal, 2026-12-22: "give edit option in add bill"): the same form, filled in. Once a payment
-  // is recorded the amount and GST % are fixed - every receipt was worked out from them - so those two show but don't take typing.
+  // `bill` is given to correct one that is already there (kohal, 2026-12-22: "give edit option in add bill"): the same form, filled in. It is only
+  // offered while no payment is received against the bill (kohal: "edit and delete should only be available before payment received").
   function openBillForm(P, data, cur, reload, bill = null) {
     const editing = !!bill;
-    const locked = editing && bill.payments.length > 0;
     const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
     const text = (attrs = {}) => h('input', { type: 'text', autocomplete: 'off', ...attrs });
     const numberIn = (attrs = {}) => h('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal', ...attrs });
@@ -83,8 +82,8 @@
     const particulars = text({ maxlength: 300, value: editing ? bill.particulars : '' });
     const uom = text({ maxlength: 20, placeholder: 'e.g. Nos, Mtr, LS', value: editing ? bill.uom : '' });
     const qty = numberIn({ placeholder: '0', value: editing ? String(bill.qty) : '' });
-    const amount = numberIn({ placeholder: '0', value: editing ? String(bill.amount) : '', ...(locked ? { readonly: true } : {}) });
-    const gstPct = numberIn({ placeholder: '0', value: editing ? String(bill.gst_percent) : '18', max: '100', ...(locked ? { readonly: true } : {}) });
+    const amount = numberIn({ placeholder: '0', value: editing ? String(bill.amount) : '' });
+    const gstPct = numberIn({ placeholder: '0', value: editing ? String(bill.gst_percent) : '18', max: '100' });
     const gstAmt = readOnly();
     const total = readOnly();
     const billFile = editing ? null : h('input', { type: 'file', accept: FILE_TYPES });      // a bill that is there already has its own file buttons
@@ -109,7 +108,6 @@
       h('div', { class: 'field-row' }, field('uom', 'UOM', uom), field('qty', 'Qty', qty)),
       h('div', { class: 'field-row' }, field('amount', `Amount (${cur})`, amount), field('gst_percent', 'GST %', gstPct)),
       h('div', { class: 'field-row' }, field('gst_amount', 'GST amt', gstAmt), field('total_amount', 'Total amt', total)),
-      locked ? h('p', { class: 'hint' }, 'The amount and GST % can\u2019t be changed once a payment is recorded against this bill.') : null,
       billFile ? field('bill_file', 'Bill copy (PDF or photo, optional)', billFile) : null);
     const { finish, scroll } = openDrawer({ eyebrow: editing ? `${P.code} \u00b7 ${bill.type_label} ${bill.bill_no}` : P.code, title: editing ? 'Edit bill' : 'Add bill', body, foot: saveBtn, focus: billNo });
 
@@ -195,6 +193,7 @@
           h('dt', {}, editing ? 'Received, without this payment' : 'Received so far'), h('dd', {}, rupees(bill.received - (editing ? payment.amount_received : 0), cur)),
           h('dt', { class: 'is-total' }, editing ? 'Left, without this payment' : 'Left to receive'),
           h('dd', { class: 'is-total' }, rupees(editing ? bill.total_amount - (bill.received - payment.amount_received) - bill.tds_total + payment.tds_amount : bill.remaining, cur)))),
+      editing || bill.payments.length ? null : h('p', { class: 'hint' }, 'Once a payment is saved, this bill can no longer be edited or deleted.'),
       h('div', { class: 'field-row' }, field('base_percent', 'Base amt %', basePct), field('base_amount', 'Base amt', baseAmt)),
       h('div', { class: 'step-chips' }, allBtn),
       h('div', { class: 'field-row' }, field('gst_percent', 'GST % of bill amt', gstPct), field('gst_amount', 'GST amt', gstAmt)),
@@ -226,6 +225,62 @@
     };
   }
 
+  /* ---------- Credit note (admin) ---------- */
+
+  // What a client paid over the amount billed (kohal, 2026-12-22): kept as a credit note against the bill, with its file. Only once the bill is fully
+  // received - before that, what came in is not more than what was billed, and the person is told so.
+  async function openCreditNote(P, bill, data, cur, reload) {
+    if (bill.status !== 'paid') {
+      await confirm('Payment received is not more than the billed amount, so a credit note can\u2019t be uploaded.', { ok: 'OK', title: 'Credit note', info: true });
+      return;
+    }
+    const errorBox = h('div', { class: 'form-error', role: 'alert', tabindex: '-1', hidden: true });
+    const text = (attrs = {}) => h('input', { type: 'text', ...attrs });
+    const noIn = text({ maxlength: 60 });
+    const dateIn = dateField(todayIso(), { placeholder: 'Credit note date', clearable: false });
+    const amountIn = h('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal', placeholder: '0' });
+    const accountSel = selectField(data.accounts, '', { title: 'Bank account', placeholder: 'Choose an account' });
+    const modeSel = selectField(data.modes, '', { title: 'Mode', placeholder: 'Choose' });
+    const fileIn = h('input', { type: 'file', accept: FILE_TYPES });
+    const saveBtn = h('button', { class: 'btn primary', type: 'button' }, 'Save credit note');
+    const body = h('div', { class: 'bill-form' }, errorBox,
+      h('p', { class: 'hint' }, `${bill.type_label} ${bill.bill_no} has been received in full. Add the credit note for what was paid over the billed amount.`),
+      h('div', { class: 'field-row' }, field('credit_note_no', 'Credit note no.', noIn), field('credit_note_date', 'Date', dateIn)),
+      field('amount', `Extra amount received (${cur})`, amountIn),
+      field('payment_account', 'Bank account', accountSel),
+      field('mode', 'Mode', modeSel),
+      field('credit_note_file', 'Credit note (PDF or photo)', fileIn));
+    const { finish, scroll } = openDrawer({ eyebrow: `${P.code} \u00b7 ${bill.type_label} ${bill.bill_no}`, title: 'Add credit note', body, foot: saveBtn, focus: noIn });
+
+    saveBtn.onclick = async () => {
+      errorBox.hidden = true;
+      showFieldErrors(scroll, {});
+      saveBtn.disabled = true;
+      try {
+        const form = new FormData();
+        form.append('credit_note_no', noIn.value);
+        form.append('credit_note_date', dateIn.value);
+        form.append('amount', amountIn.value);
+        form.append('payment_account', accountSel.value);
+        form.append('mode', modeSel.value);
+        if (fileIn.files.length) form.append('credit_note_file', fileIn.files[0]);
+        const res = await fetch(`/api/projects/${P.id}/bills/${bill.id}/credit-notes`, { method: 'POST', body: form, credentials: 'same-origin' });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw Object.assign(new Error(out.error || 'Could not save the credit note'), { fields: out.fields });
+        toast('Credit note saved');
+        finish();
+        reload();
+      } catch (err) {
+        saveBtn.disabled = false;
+        const fields = err.fields || {};
+        const some = Object.keys(fields).length > 0;
+        if (some) (showFieldErrors(scroll, fields) || errorBox).focus?.();
+        errorBox.textContent = some ? '' : err.message;
+        errorBox.hidden = some;
+      }
+    };
+  }
+
   /* ---------- The list ---------- */
 
   function billCard(bill, P, data, cur, reload) {
@@ -238,8 +293,14 @@
       step('raised', 'Bill raised', fmtDate(bill.bill_date), rupees(bill.total_amount, cur)),
       ...bill.payments.map((p) => step('received', 'Received',
         [fmtDate(p.paid_date), p.payment_account, p.mode, `${pct(p.base_percent)} of the amount`, p.tds_amount ? `TDS ${rupees(p.tds_amount, cur)}` : null].filter(Boolean).join(' · '),
-        rupees(p.amount_received, cur), data.can_record ? () => openReceive(P, bill, data, cur, reload, p) : null)),
-      step(bill.status === 'paid' ? 'settled' : 'left', bill.status === 'paid' ? 'Nothing left to receive' : 'Left to receive', null, rupees(bill.remaining, cur)));
+        rupees(p.amount_received, cur), data.can_record && !bill.credit_notes.length ? () => openReceive(P, bill, data, cur, reload, p) : null)),
+      step(bill.status === 'paid' ? 'settled' : 'left', bill.status === 'paid' ? 'Nothing left to receive' : 'Left to receive', null, rupees(bill.remaining, cur)),
+      ...bill.credit_notes.map((n) => {
+        const li = step('received', 'Credit note',
+          [fmtDate(n.credit_note_date), `CN ${n.credit_note_no}`, n.payment_account, n.mode].filter(Boolean).join(' \u00b7 '), rupees(n.amount, cur));
+        if (n.file_url) li.querySelector('.bill-step-main').append(h('a', { href: n.file_url, target: '_blank', rel: 'noopener noreferrer', class: 'link-btn bill-step-edit' }, 'View'));
+        return li;
+      }));
 
     const poLine = [bill.po_no ? `PO ${bill.po_no}${bill.po_date ? ` (${fmtDate(bill.po_date)})` : ''}` : null, `Bill date ${fmtDate(bill.bill_date)}`].filter(Boolean).join(' · ');
     const details = h('details', { class: 'bill-details' }, h('summary', {}, 'Bill details'),
@@ -263,9 +324,14 @@
       return h('label', { class: 'link-btn' }, label, input);
     };
     const fileRow = h('div', { class: 'bill-links' },
-      h('button', { type: 'button', class: 'link-btn', onclick: () => openBillForm(P, data, cur, reload, bill) }, 'Edit bill'),
+      bill.payments.length ? null : h('button', { type: 'button', class: 'link-btn', onclick: () => openBillForm(P, data, cur, reload, bill) }, 'Edit bill'),
       bill.file_url ? h('a', { href: bill.file_url, target: '_blank', rel: 'noopener noreferrer', class: 'link-btn' }, 'View bill') : null,
       picker(bill.file_url ? 'Replace' : 'Upload bill'),
+      data.can_record ? h('button', { type: 'button', class: 'link-btn', onclick: () => openCreditNote(P, bill, data, cur, reload) }, 'Add credit note details') : null,
+      bill.payments.length ? null : h('button', { type: 'button', class: 'link-btn link-danger', onclick: async () => {
+        if (!await confirm(`Delete ${bill.type_label} ${bill.bill_no}? This removes the bill and can't be undone.`, { ok: 'Delete bill', danger: true })) return;
+        try { await api(`/api/projects/${P.id}/bills/${bill.id}`, { method: 'DELETE' }); toast('Bill deleted'); reload(); } catch (err) { toast(err.message, true); }
+      } }, 'Delete bill'),
       bill.file_url ? h('button', { type: 'button', class: 'link-btn', onclick: async () => {
         if (!await confirm('Remove the file from this bill? The bill itself stays.', { ok: 'Remove', danger: true })) return;
         try { await api(`/api/projects/${P.id}/bills/${bill.id}/file`, { method: 'DELETE' }); toast('Bill file removed'); reload(); } catch (err) { toast(err.message, true); }

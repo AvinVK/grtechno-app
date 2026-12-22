@@ -206,13 +206,27 @@ def test_a_bill_can_be_corrected_and_its_money_follows_until_a_payment_is_record
     assert admin_client.patch(f"/api/projects/{pid}/bills/{bill_id + 99}", json=body()).status_code == 404
 
     assert _receive(admin_client, pid, bill_id, base_percent="50", tds_percent="0").status_code == 201
-    # money is in: the words may still be corrected, the figures each receipt was worked out from may not
-    assert edit(admin_client, particulars="Corrected words", qty="3", gst_no="").status_code == 200
-    fields = edit(admin_client, amount="250000").get_json()["fields"]
-    assert "can't be changed once a payment" in fields["amount"] and set(fields) == {"amount"}
-    assert "can't be changed once a payment" in edit(admin_client, gst_percent="5").get_json()["fields"]["gst_percent"]
+    # money is in: the bill is fixed - no edit, no delete (kohal, 2026-12-22)
+    res = edit(admin_client, particulars="Corrected words")
+    assert res.status_code == 409 and "once a payment has been received" in res.get_json()["error"]
+    assert admin_client.delete(f"/api/projects/{pid}/bills/{bill_id}").status_code == 409
     after = next(b for b in _bills(admin_client, pid)["bills"] if b["id"] == bill_id)
-    assert (after["particulars"], after["qty"], after["amount"], after["gst_percent"]) == ("Corrected words", 3, 100000, 18)
+    assert (after["particulars"], after["amount"], len(after["payments"])) == ("Fire alarm panel work", 100000, 1)
+
+
+def test_a_bill_with_no_payment_can_be_deleted_with_its_file_by_the_admin_or_accountant(client, admin_client, accounts_client, manager_client, _own_upload_dir):
+    pid = make_project(client, admin_client)
+    first = _bill(admin_client, pid).get_json()["added_id"]
+    second = _bill(admin_client, pid, bill_no="RA-02").get_json()["added_id"]
+    url = lambda bid: f"/api/projects/{pid}/bills/{bid}"
+    assert manager_client.delete(url(first)).status_code in (403, 404) and client.delete(url(first)).status_code in (403, 404)
+    res = accounts_client.delete(url(first))                                             # the accountant may, as they raise bills
+    assert res.status_code == 200 and [b["id"] for b in res.get_json()["bills"]] == [second]
+    assert admin_client.delete(url(first)).status_code == 404                              # already gone
+    assert admin_client.delete(url(second + 99)).status_code == 404
+    assert _receive(admin_client, pid, second, base_percent="10", tds_percent="0").status_code == 201
+    assert admin_client.delete(url(second)).status_code == 409                            # paid against: stays
+    assert [b["id"] for b in _bills(admin_client, pid)["bills"]] == [second]
 
 
 def test_a_payment_received_can_be_corrected_by_the_admin_and_accounts_follows(client, admin_client, accounts_client):
@@ -264,3 +278,43 @@ def test_a_clients_gst_number_is_kept_on_the_client_shown_on_their_projects_and_
 
     made = admin_client.post("/api/clients", json={"name": "Brand New Client", "gst_no": "29AAAAA0000A1Z5"})
     assert made.status_code == 201 and made.get_json()["client"]["gst_no"] == "29AAAAA0000A1Z5"
+
+
+def test_a_credit_note_for_the_extra_received_is_only_for_a_bill_received_in_full(client, admin_client, accounts_client, manager_client, _own_upload_dir):
+    pid = make_project(client, admin_client)
+    bill_id = _bill(admin_client, pid).get_json()["added_id"]                                   # 1,18,000
+    url = f"/api/projects/{pid}/bills/{bill_id}/credit-notes"
+
+    def note(client, file=True, **over):
+        data = {"credit_note_no": "CN-1", "credit_note_date": "2026-12-20", "amount": "2500", "payment_account": "GR BB", "mode": "NEFT / RTGS", **over}
+        if file:
+            data["credit_note_file"] = (io.BytesIO(b"%PDF-1.4 credit note"), "cn.pdf", "application/pdf")
+        return client.post(url, data=data, content_type="multipart/form-data")
+
+    refused = note(admin_client)                                                                 # nothing received yet
+    assert refused.status_code == 409 and refused.get_json()["error"] == "Payment received is not more than the billed amount, so a credit note can't be uploaded."
+    _receive(admin_client, pid, bill_id, base_percent="60", tds_percent="0")
+    assert note(admin_client).status_code == 409                                                  # part received: still not more than billed
+    _receive(admin_client, pid, bill_id, base_percent="40", tds_percent="0")                      # now in full
+
+    assert note(accounts_client).status_code == 403 and note(manager_client).status_code in (403, 404)
+    assert note(admin_client, credit_note_no="").status_code == 422
+    assert note(admin_client, amount="0").status_code == 422 and note(admin_client, amount="").status_code == 422
+    assert note(admin_client, credit_note_date="2999-01-01").status_code == 422 and note(admin_client, credit_note_date="").status_code == 422
+    assert note(admin_client, payment_account="Nowhere").status_code == 422 and note(admin_client, mode="Barter").status_code == 422
+    assert admin_client.post(url, data={"credit_note_no": "x", "credit_note_date": "2026-12-20", "amount": "1", "payment_account": "GR BB", "mode": "NEFT / RTGS",
+                                        "credit_note_file": (io.BytesIO(b"x"), "a.exe", "application/x-msdownload")}, content_type="multipart/form-data").status_code == 422
+    assert admin_client.post(url.replace(str(bill_id), str(bill_id + 99)), data={}, content_type="multipart/form-data").status_code == 404
+
+    res = note(admin_client)
+    assert res.status_code == 201, res.get_json()
+    saved = res.get_json()["bills"][0]["credit_notes"]
+    assert [(n["credit_note_no"], n["amount"], n["payment_account"], n["mode"], n["credit_note_date"]) for n in saved] == [("CN-1", 2500, "GR BB", "NEFT / RTGS", "2026-12-20")]
+    assert admin_client.get(saved[0]["file_url"]).data == b"%PDF-1.4 credit note"
+    assert note(admin_client, file=False, credit_note_no="CN-2", amount="100").status_code == 201          # the file is optional
+    entries = admin_client.get("/api/accounts/detail", query_string={"name": "GR BB"}).get_json()["entries"]
+    assert sorted(e["amount"] for e in entries if e["reason"] == "Credit note") == [100.0, 2500.0]            # the extra is money in
+    # the payments the credit note rests on stay as they were
+    corrected = admin_client.patch(f"/api/projects/{pid}/bills/{bill_id}/payments/{_bills(admin_client, pid)['bills'][0]['payments'][0]['id']}",
+                                   json={"base_percent": "50", "tds_percent": "0", "payment_account": "GR BB", "mode": "NEFT / RTGS", "paid_date": "2026-12-15"})
+    assert corrected.status_code == 409

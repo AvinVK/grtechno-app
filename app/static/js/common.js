@@ -103,7 +103,7 @@ window.LD = (() => {
 
   /* An in-app "are you sure?" box, used instead of the browser's own popup. Resolves true or false.
      Cancel has the focus to begin with, so pressing Enter by mistake never confirms a delete. */
-  function confirmBox(message, { ok = 'Yes', title = 'Confirm', danger = false } = {}) {
+  function confirmBox(message, { ok = 'Yes', title = 'Confirm', danger = false, info = false } = {}) {      // info: just a message and an OK, no Cancel
     return new Promise((resolve) => {
       const previous = document.activeElement;
       const lockedBefore = document.body.classList.contains('locked');
@@ -125,7 +125,7 @@ window.LD = (() => {
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); return; }
         if (e.key === 'Tab') {                                            // keep focus inside the box
           e.preventDefault();
-          (document.activeElement === cancelBtn ? okBtn : cancelBtn).focus();
+          (document.activeElement === cancelBtn || info ? okBtn : cancelBtn).focus();
         }
       }
       cancelBtn.addEventListener('click', () => finish(false));
@@ -134,7 +134,7 @@ window.LD = (() => {
       window.addEventListener('keydown', onKey, true);
       document.body.classList.add('locked');
       document.body.append(overlay);
-      cancelBtn.focus();
+      if (info) { cancelBtn.hidden = true; okBtn.focus(); } else cancelBtn.focus();
     });
   }
 

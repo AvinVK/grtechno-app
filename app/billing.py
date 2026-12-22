@@ -16,7 +16,7 @@ from flask import Blueprint, abort, g, jsonify, request
 from .auth import can_manage_bills
 from .constants import BILL_RECEIPT_MODES, BILL_TYPES, PAYMENT_ACCOUNTS
 from .extensions import db
-from .models import ProjectBill, ProjectBillPayment
+from .models import ProjectBill, ProjectBillCreditNote, ProjectBillPayment
 from .modules import check_module
 from .projects import _project_or_404
 from .timeutil import today_local
@@ -69,6 +69,14 @@ def _payment_dict(p):
     }
 
 
+def _credit_note_dict(n):
+    return {
+        "id": n.id, "credit_note_no": n.credit_note_no, "credit_note_date": n.credit_note_date.isoformat(), "amount": float(n.amount),
+        "payment_account": n.payment_account, "mode": n.mode, "file_url": f"/uploads/project_credit_notes/{n.filename}" if n.filename else None,
+        "recorded_by": n.created_by.name if n.created_by else None,
+    }
+
+
 def bill_dict(bill) -> dict:
     base_left = bill.amount - sum((p.base_amount for p in bill.payments), Decimal(0))
     remaining = max(bill.total_amount - _settled(bill), Decimal(0))
@@ -82,6 +90,7 @@ def bill_dict(bill) -> dict:
         "file_url": f"/uploads/project_bills/{bill.bill_filename}" if bill.bill_filename else None,
         "created_by": bill.created_by.name if bill.created_by else None,
         "payments": [_payment_dict(p) for p in bill.payments],
+        "credit_notes": [_credit_note_dict(n) for n in bill.credit_notes],
         "received": float(sum((p.amount_received for p in bill.payments), Decimal(0))),
         "tds_total": float(sum((p.tds_amount for p in bill.payments), Decimal(0))),
         "base_left": float(max(base_left, Decimal(0))),
@@ -124,8 +133,7 @@ def _json_body():
 
 
 def _bill_values(project, payload, bill=None):
-    """What a bill form says, checked: (the columns to set, the errors). `bill` is the one being edited - its own number is not a clash, and once
-    money has been received against it the amount and GST % are fixed (each receipt was worked out from them)."""
+    """What a bill form says, checked: (the columns to set, the errors). `bill` is the one being edited - its own number is not a clash."""
     f = Fields(payload)
     f.text("bill_no", 60, required=True, label="the bill number")
     f.date("bill_date")
@@ -156,11 +164,6 @@ def _bill_values(project, payload, bill=None):
     if amount is not None and amount <= 0:
         errors["amount"] = "Enter an amount greater than 0"
     gst_percent = _percent(payload.get("gst_percent"), errors, "gst_percent")
-    if bill is not None and bill.payments:
-        if amount is not None and "amount" not in errors and amount != bill.amount:
-            errors["amount"] = "The amount can't be changed once a payment is recorded"
-        if gst_percent is not None and "gst_percent" not in errors and _money(gst_percent) != bill.gst_percent:
-            errors["gst_percent"] = "The GST % can't be changed once a payment is recorded"
     if errors:
         return None, errors
     gst_amount = _money(amount * gst_percent / 100)
@@ -189,15 +192,36 @@ def add_bill(project_id):
 
 @bp.patch("/api/projects/<int:project_id>/bills/<int:bill_id>")
 def edit_bill(project_id, bill_id):
-    """Correct a bill (kohal, 2026-12-22: "give edit option in add bill"). The admin or the accountant, as for raising one."""
+    """Correct a bill (kohal, 2026-12-22: "give edit option in add bill"). The admin or the accountant, as for raising one - and only until money
+    is received against it (kohal, 2026-12-22: "edit and delete should only be available before payment received")."""
     project = _project_or_404(project_id)
     bill = _bill_or_404(project, bill_id)
+    _refuse_once_paid(bill, "edited")
     values, errors = _bill_values(project, _json_body(), bill)
     if errors:
         return _refused(errors)
     for name, value in values.items():
         setattr(bill, name, value)
     db.session.commit()
+    return jsonify(_bills_body(project))
+
+
+def _refuse_once_paid(bill, what):
+    if bill.payments:
+        abort(409, f"This bill can't be {what} once a payment has been received against it")
+
+
+@bp.delete("/api/projects/<int:project_id>/bills/<int:bill_id>")
+def delete_bill(project_id, bill_id):
+    """Remove a bill raised by mistake - only while nothing has been received against it, so no payment or Accounts entry is ever lost."""
+    project = _project_or_404(project_id)
+    bill = _bill_or_404(project, bill_id)
+    _refuse_once_paid(bill, "deleted")
+    filename = bill.bill_filename
+    db.session.delete(bill)
+    db.session.commit()
+    if filename:
+        delete_upload("project_bills", filename)
     return jsonify(_bills_body(project))
 
 
@@ -304,6 +328,8 @@ def edit_bill_payment(project_id, bill_id, payment_id):
     payment = db.session.get(ProjectBillPayment, payment_id)
     if payment is None or payment.bill_id != bill.id:
         abort(404, "That payment no longer exists")
+    if bill.credit_notes:
+        abort(409, "A credit note has been added against this bill, so its payments can't be changed")
     values, errors = _receipt_values(bill, _json_body(), editing=payment)
     if errors:
         return _refused(errors)
@@ -311,3 +337,46 @@ def edit_bill_payment(project_id, bill_id, payment_id):
         setattr(payment, name, value)
     db.session.commit()
     return jsonify(_bills_body(project))
+
+
+@bp.post("/api/projects/<int:project_id>/bills/<int:bill_id>/credit-notes")
+def add_credit_note(project_id, bill_id):
+    """Keep a credit note for what a client paid over the bill (kohal, 2026-12-22). Admin only - the excess is money in on Accounts. Only once the bill
+    has been received in full: until then what came in is not more than what was billed. Sent as a form so the credit note's file can go with it."""
+    if not g.user.is_admin:
+        abort(403, "Only the admin adds a credit note.")
+    project = _project_or_404(project_id)
+    bill = _bill_or_404(project, bill_id)
+    if bill_dict(bill)["status"] != "paid":
+        abort(409, "Payment received is not more than the billed amount, so a credit note can't be uploaded.")
+    f = Fields(request.form.to_dict())
+    f.text("credit_note_no", 60, required=True, label="the credit note number")
+    f.date("credit_note_date")
+    f.choice("payment_account", PAYMENT_ACCOUNTS)
+    f.choice("mode", BILL_RECEIPT_MODES)
+    errors = dict(f.errors)
+    for name, message in (("credit_note_no", "Fill this in"), ("credit_note_date", "Pick the credit note date"),
+                          ("payment_account", "Choose the account it came into"), ("mode", "Choose how it was paid")):
+        if name not in f.data and name not in errors:
+            errors[name] = message
+    if f.data.get("credit_note_date") is None and "credit_note_date" not in errors:
+        errors["credit_note_date"] = "Pick the credit note date"
+    elif f.data.get("credit_note_date") and f.data["credit_note_date"] > today_local():
+        errors["credit_note_date"] = "That day hasn't happened yet"
+    amount = parse_money(request.form.get("amount"), errors, "amount")
+    if amount is not None and amount <= 0:
+        errors["amount"] = "Enter the extra amount received"
+    upload = request.files.get("credit_note_file")
+    filename = None
+    if not errors and upload and upload.filename:
+        try:
+            filename = save_upload(upload, "project_credit_notes", allowed=DOCUMENT_TYPES)
+        except UploadError as err:
+            errors["credit_note_file"] = err.message
+    if errors:
+        return _refused(errors)
+    db.session.add(ProjectBillCreditNote(
+        bill=bill, credit_note_no=f.data["credit_note_no"], credit_note_date=f.data["credit_note_date"], amount=amount,
+        payment_account=f.data["payment_account"], mode=f.data["mode"], filename=filename, created_by_code=g.user.code))
+    db.session.commit()
+    return jsonify(_bills_body(project)), 201

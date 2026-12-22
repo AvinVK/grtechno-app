@@ -190,7 +190,10 @@ a { color: var(--accent-dark); }
 }
 
 .link-btn:hover { text-decoration: underline; }
-.bill-links { display: inline-flex; align-items: center; gap: 4px; }
+.link-btn.link-danger { color: var(--signal); }
+.bill-form > .hint { margin: 0 0 14px; }
+.bill-links { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+.bill-links > * + *::before { content: "|"; display: inline-block; margin-right: 6px; color: var(--muted); text-decoration: none; }
 .bill-links .link-btn { font-size: 13px; }
 
 /* ---------- Summary ---------- */
