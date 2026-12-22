@@ -1192,6 +1192,7 @@ a.p-client-name { color: var(--accent-dark); }
 .bill-step-label { font-weight: 600; font-size: 14px; }
 .bill-step-detail { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .bill-step-amount { font-family: var(--font-num); font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.bill-step-edit { justify-self: start; font-size: 13px; }
 .bill-details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .bill-details .pay-overview-grid { margin-top: 8px; }
 .bill-address { white-space: pre-line; }

@@ -331,6 +331,8 @@ class Client(db.Model):
     district = db.Column(db.String(80), nullable=False, default="", server_default="")
     city = db.Column(db.String(120), nullable=False, default="", server_default="")
     address = db.Column(EncryptedText, nullable=False, default="", server_default="")
+    # The client's own GST number (kohal, 2026-12-22) - shown on each of their projects' More details tab, and offered on a bill raised on them.
+    gst_no = db.Column(db.String(20), nullable=False, default="", server_default="")
     notes = db.Column(db.Text, nullable=False, default="", server_default="")
     # An adhoc client (kohal, 2026-10-30) - someone who buys or gets extinguishers refilled once or now and
     # then, kept apart from the normal clients; identified by their contact number (see app/adhoc.py).
@@ -358,7 +360,7 @@ class Client(db.Model):
             "id": self.id, "name": self.name, "contact_name": self.contact_name, "phone": self.phone,
             "is_adhoc": self.is_adhoc,
             "email": self.email, "site_name": self.site_name, "site_category": self.site_category, "pincode": self.pincode,
-            "state": self.state, "district": self.district, "city": self.city, "address": self.address,
+            "state": self.state, "district": self.district, "city": self.city, "address": self.address, "gst_no": self.gst_no,
             "notes": self.notes, "owner_name": self.owner.name if self.owner else None,
             "project_count": len(self.projects), "services": services,
             "total_estimated_value": float(self.total_estimated_value) if self.total_estimated_value is not None else None,

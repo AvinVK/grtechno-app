@@ -103,7 +103,7 @@ def _bills_body(project) -> dict:
     return {
         "bills": bills,
         "can_record": g.user.is_admin,
-        "client": {"party_name": client.name, "address": _client_address(client), "gst_no": next((b.gst_no for b in reversed(project.bills) if b.gst_no), "")},
+        "client": {"party_name": client.name, "address": _client_address(client), "gst_no": client.gst_no or next((b.gst_no for b in reversed(project.bills) if b.gst_no), "")},
         "bill_types": [{"value": v, "label": label} for v, label in BILL_TYPES],
         "accounts": list(PAYMENT_ACCOUNTS), "modes": list(BILL_RECEIPT_MODES),
         "totals": {"billed": float(sum((b.total_amount for b in project.bills), Decimal(0))),
@@ -116,12 +116,16 @@ def list_bills(project_id):
     return jsonify(_bills_body(_project_or_404(project_id)))
 
 
-@bp.post("/api/projects/<int:project_id>/bills")
-def add_bill(project_id):
-    project = _project_or_404(project_id)
+def _json_body():
     payload = request.get_json(silent=True) if request.is_json else None
     if not isinstance(payload, dict):
         abort(415, "Send a JSON object")
+    return payload
+
+
+def _bill_values(project, payload, bill=None):
+    """What a bill form says, checked: (the columns to set, the errors). `bill` is the one being edited - its own number is not a clash, and once
+    money has been received against it the amount and GST % are fixed (each receipt was worked out from them)."""
     f = Fields(payload)
     f.text("bill_no", 60, required=True, label="the bill number")
     f.date("bill_date")
@@ -143,7 +147,7 @@ def add_bill(project_id):
         f.data["gst_no"] = f.data["gst_no"].upper().replace(" ", "")
         if f.data["gst_no"] and (len(f.data["gst_no"]) != 15 or not f.data["gst_no"].isalnum()):
             errors["gst_no"] = "A GST number is 15 letters and digits"
-    if f.data.get("bill_no") and any(b.bill_no.lower() == f.data["bill_no"].lower() for b in project.bills):
+    if f.data.get("bill_no") and any(b.bill_no.lower() == f.data["bill_no"].lower() for b in project.bills if b is not bill):
         errors["bill_no"] = "This project already has a bill with that number"
     qty = parse_money(payload.get("qty"), errors, "qty")
     if qty is not None and qty <= 0:
@@ -152,18 +156,49 @@ def add_bill(project_id):
     if amount is not None and amount <= 0:
         errors["amount"] = "Enter an amount greater than 0"
     gst_percent = _percent(payload.get("gst_percent"), errors, "gst_percent")
+    if bill is not None and bill.payments:
+        if amount is not None and "amount" not in errors and amount != bill.amount:
+            errors["amount"] = "The amount can't be changed once a payment is recorded"
+        if gst_percent is not None and "gst_percent" not in errors and _money(gst_percent) != bill.gst_percent:
+            errors["gst_percent"] = "The GST % can't be changed once a payment is recorded"
     if errors:
-        return jsonify(error="Check the highlighted fields", fields=errors), 422
+        return None, errors
     gst_amount = _money(amount * gst_percent / 100)
-    bill = ProjectBill(
-        project=project, bill_no=f.data["bill_no"], bill_date=f.data["bill_date"], bill_type=f.data["bill_type"],
-        po_no=f.data.get("po_no", ""), po_date=f.data.get("po_date"), party_name=f.data["party_name"], address=f.data.get("address", ""),
-        gst_no=f.data.get("gst_no", ""), particulars=f.data["particulars"], uom=f.data["uom"], qty=qty, amount=amount,
-        gst_percent=_money(gst_percent), gst_amount=gst_amount, total_amount=amount + gst_amount, created_by_code=g.user.code,
-    )
+    values = dict(
+        bill_no=f.data["bill_no"], bill_date=f.data["bill_date"], bill_type=f.data["bill_type"], po_no=f.data.get("po_no", ""), po_date=f.data.get("po_date"),
+        party_name=f.data["party_name"], address=f.data.get("address", ""), gst_no=f.data.get("gst_no", ""), particulars=f.data["particulars"],
+        uom=f.data["uom"], qty=qty, amount=amount, gst_percent=_money(gst_percent), gst_amount=gst_amount, total_amount=amount + gst_amount)
+    return values, None
+
+
+def _refused(errors):
+    return jsonify(error="Check the highlighted fields", fields=errors), 422
+
+
+@bp.post("/api/projects/<int:project_id>/bills")
+def add_bill(project_id):
+    project = _project_or_404(project_id)
+    values, errors = _bill_values(project, _json_body())
+    if errors:
+        return _refused(errors)
+    bill = ProjectBill(project=project, created_by_code=g.user.code, **values)
     db.session.add(bill)
     db.session.commit()
     return jsonify({**_bills_body(project), "added_id": bill.id}), 201
+
+
+@bp.patch("/api/projects/<int:project_id>/bills/<int:bill_id>")
+def edit_bill(project_id, bill_id):
+    """Correct a bill (kohal, 2026-12-22: "give edit option in add bill"). The admin or the accountant, as for raising one."""
+    project = _project_or_404(project_id)
+    bill = _bill_or_404(project, bill_id)
+    values, errors = _bill_values(project, _json_body(), bill)
+    if errors:
+        return _refused(errors)
+    for name, value in values.items():
+        setattr(bill, name, value)
+    db.session.commit()
+    return jsonify(_bills_body(project))
 
 
 def _bill_or_404(project, bill_id):
@@ -201,16 +236,9 @@ def remove_bill_file(project_id, bill_id):
     return jsonify(bill=bill_dict(bill))
 
 
-@bp.post("/api/projects/<int:project_id>/bills/<int:bill_id>/payments")
-def add_bill_payment(project_id, bill_id):
-    """Record money received against a bill. Admin only."""
-    if not g.user.is_admin:
-        abort(403, "Only the admin records a payment received.")
-    project = _project_or_404(project_id)
-    bill = ProjectBill.query.filter_by(id=bill_id, project_id=project.id).first_or_404()
-    payload = request.get_json(silent=True) if request.is_json else None
-    if not isinstance(payload, dict):
-        abort(415, "Send a JSON object")
+def _receipt_values(bill, payload, editing=None):
+    """What a payment-received form says, checked: (the columns to set, the errors). `editing` is the receipt being corrected - the part of the bill
+    it paid counts as free again while it is worked out."""
     f = Fields(payload)
     f.date("paid_date")
     f.choice("payment_account", PAYMENT_ACCOUNTS)
@@ -223,7 +251,7 @@ def add_bill_payment(project_id, bill_id):
         errors["paid_date"] = "Pick the date it was received"
     elif f.data.get("paid_date") and f.data["paid_date"] > today_local():
         errors["paid_date"] = "That day hasn't happened yet"
-    base_left = bill.amount - sum((p.base_amount for p in bill.payments), Decimal(0))
+    base_left = bill.amount - sum((p.base_amount for p in bill.payments if p is not editing), Decimal(0))
     percent = _percent(payload.get("base_percent"), errors, "base_percent", low=Decimal("0.001"), blank=None)
     if percent is None and "base_percent" not in errors:
         errors["base_percent"] = "Enter how much of the bill's amount this pays, in %"
@@ -238,16 +266,48 @@ def add_bill_payment(project_id, bill_id):
         elif base_amount > base_left:
             errors["base_percent"] = f"That is more than what is left of this bill ({_money(base_left * 100 / bill.amount)}%)"
     if errors:
-        return jsonify(error="Check the highlighted fields", fields=errors), 422
+        return None, errors
     gst_amount = _money(base_amount * bill.gst_percent / 100)
     tds_amount = _money(base_amount * tds_percent / 100)
     received = base_amount + gst_amount - tds_amount
     if received <= 0:
-        return jsonify(error="Check the highlighted fields", fields={"tds_percent": "The TDS can't be the whole amount"}), 422
-    db.session.add(ProjectBillPayment(
-        bill=bill, base_percent=(base_amount * 100 / bill.amount).quantize(Decimal("0.001")), base_amount=base_amount, gst_percent=bill.gst_percent,
+        return None, {"tds_percent": "The TDS can't be the whole amount"}
+    return dict(
+        base_percent=(base_amount * 100 / bill.amount).quantize(Decimal("0.001")), base_amount=base_amount, gst_percent=bill.gst_percent,
         gst_amount=gst_amount, tds_percent=tds_percent, tds_amount=tds_amount, amount_received=received,
-        payment_account=f.data["payment_account"], mode=f.data["mode"], paid_date=f.data["paid_date"], created_by_code=g.user.code,
-    ))
+        payment_account=f.data["payment_account"], mode=f.data["mode"], paid_date=f.data["paid_date"]), None
+
+
+@bp.post("/api/projects/<int:project_id>/bills/<int:bill_id>/payments")
+def add_bill_payment(project_id, bill_id):
+    """Record money received against a bill. Admin only."""
+    if not g.user.is_admin:
+        abort(403, "Only the admin records a payment received.")
+    project = _project_or_404(project_id)
+    bill = _bill_or_404(project, bill_id)
+    values, errors = _receipt_values(bill, _json_body())
+    if errors:
+        return _refused(errors)
+    db.session.add(ProjectBillPayment(bill=bill, created_by_code=g.user.code, **values))
     db.session.commit()
     return jsonify(_bills_body(project)), 201
+
+
+@bp.patch("/api/projects/<int:project_id>/bills/<int:bill_id>/payments/<int:payment_id>")
+def edit_bill_payment(project_id, bill_id, payment_id):
+    """Correct a payment received (kohal, 2026-12-22: "give edit option in ... payment received flow"). Admin only, as recording one is. Everything on it is
+    worked out again from the bill; the Accounts page reads receipts live, so the money in there follows."""
+    if not g.user.is_admin:
+        abort(403, "Only the admin changes a payment received.")
+    project = _project_or_404(project_id)
+    bill = _bill_or_404(project, bill_id)
+    payment = db.session.get(ProjectBillPayment, payment_id)
+    if payment is None or payment.bill_id != bill.id:
+        abort(404, "That payment no longer exists")
+    values, errors = _receipt_values(bill, _json_body(), editing=payment)
+    if errors:
+        return _refused(errors)
+    for name, value in values.items():
+        setattr(payment, name, value)
+    db.session.commit()
+    return jsonify(_bills_body(project))

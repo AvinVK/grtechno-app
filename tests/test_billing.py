@@ -173,3 +173,94 @@ def test_the_bills_report_shows_billed_received_and_left_for_each_project_as_at_
     assert earlier["Bills"][1][17:21] == [54000.0, 5000.0, 59000.0, "Part paid"][:2] + [59000.0, "Part paid"]          # received, TDS, left, status
     assert admin_client.get("/api/reports/bills/view", query_string={"month": "2026-12"}).status_code == 200
     assert manager_client.get("/api/reports/bills").status_code == 403
+
+
+def _credits(client, account="GR BB"):
+    entries = client.get("/api/accounts/detail", query_string={"name": account}).get_json()["entries"]
+    return [(e["amount"], e["date"] if "date" in e else None) for e in entries if e["reason"] == "Bill payment"]
+
+
+def test_a_bill_can_be_corrected_and_its_money_follows_until_a_payment_is_recorded(client, admin_client, accounts_client, manager_client):
+    pid = make_project(client, admin_client)
+    bill_id = _bill(admin_client, pid).get_json()["added_id"]
+    _bill(admin_client, pid, bill_no="RA-02")
+
+    def body(**over):
+        return {"bill_no": "RA-01", "bill_date": "2026-12-10", "bill_type": "ra", "po_no": "PO/77", "po_date": "2026-11-01", "party_name": "Test Client",
+                "address": "1 Main Road", "gst_no": "27ABCDE1234F1Z5", "particulars": "Fire alarm panel work", "uom": "Nos", "qty": "2",
+                "amount": "100000", "gst_percent": "18", **over}
+
+    def edit(client, **over):
+        return client.patch(f"/api/projects/{pid}/bills/{bill_id}", json=body(**over))
+
+    res = edit(accounts_client, amount="200000", gst_percent="12", bill_type="final", particulars="Panel and cabling", po_no="")        # the accountant may
+    assert res.status_code == 200, res.get_json()
+    bill = next(b for b in res.get_json()["bills"] if b["id"] == bill_id)
+    assert (bill["amount"], bill["gst_amount"], bill["total_amount"], bill["type_label"], bill["particulars"], bill["po_no"]) == (200000, 24000, 224000, "Final bill", "Panel and cabling", "")
+    assert bill["remaining"] == 224000 and res.get_json()["totals"]["billed"] == 224000 + 118000
+
+    assert "bill with that number" in edit(admin_client, bill_no="ra-02").get_json()["fields"]["bill_no"]                      # another bill's number
+    assert edit(admin_client).status_code == 200 and edit(admin_client, bill_no="RA-01").status_code == 200                         # its own number is fine
+    assert edit(admin_client, amount="0").status_code == 422
+    assert edit(manager_client).status_code in (403, 404) and edit(client).status_code in (403, 404)
+    assert admin_client.patch(f"/api/projects/{pid}/bills/{bill_id + 99}", json=body()).status_code == 404
+
+    assert _receive(admin_client, pid, bill_id, base_percent="50", tds_percent="0").status_code == 201
+    # money is in: the words may still be corrected, the figures each receipt was worked out from may not
+    assert edit(admin_client, particulars="Corrected words", qty="3", gst_no="").status_code == 200
+    fields = edit(admin_client, amount="250000").get_json()["fields"]
+    assert "can't be changed once a payment" in fields["amount"] and set(fields) == {"amount"}
+    assert "can't be changed once a payment" in edit(admin_client, gst_percent="5").get_json()["fields"]["gst_percent"]
+    after = next(b for b in _bills(admin_client, pid)["bills"] if b["id"] == bill_id)
+    assert (after["particulars"], after["qty"], after["amount"], after["gst_percent"]) == ("Corrected words", 3, 100000, 18)
+
+
+def test_a_payment_received_can_be_corrected_by_the_admin_and_accounts_follows(client, admin_client, accounts_client):
+    pid = make_project(client, admin_client)
+    bill_id = _bill(admin_client, pid).get_json()["added_id"]                                    # 1,00,000 + 18% = 1,18,000
+    _receive(admin_client, pid, bill_id, base_percent="50", tds_percent="10")                    # 50,000 + 9,000 - 5,000 = 54,000
+    _receive(admin_client, pid, bill_id, base_percent="30", tds_percent="0", paid_date="2026-12-16")
+    first, second = [p["id"] for p in _bills(admin_client, pid)["bills"][0]["payments"]]
+    assert sorted(a for a, _ in _credits(admin_client)) == [35400.0, 54000.0]
+
+    def correct(client, payment, **over):
+        body = {"base_percent": "50", "tds_percent": "10", "payment_account": "GR BB", "mode": "NEFT / RTGS", "paid_date": "2026-12-15", **over}
+        return client.patch(f"/api/projects/{pid}/bills/{bill_id}/payments/{payment}", json=body)
+
+    res = correct(admin_client, first, base_percent="60", tds_percent="2", payment_account="GR CANARA BANK", mode="Cheque", paid_date="2026-12-12")
+    assert res.status_code == 200, res.get_json()
+    bill = res.get_json()["bills"][0]
+    changed = next(p for p in bill["payments"] if p["id"] == first)
+    assert (changed["base_amount"], changed["gst_amount"], changed["tds_amount"], changed["amount_received"]) == (60000, 10800, 1200, 69600)
+    assert (changed["payment_account"], changed["mode"], changed["paid_date"], changed["recorded_by"] is not None) == ("GR CANARA BANK", "Cheque", "2026-12-12", True)
+    assert (bill["received"], bill["remaining"], bill["status"]) == (69600 + 35400, 118000 - (60000 + 10800) - (30000 + 5400), "part")      # left = 11,800 -> 10% of the bill
+    assert [a for a, _ in _credits(admin_client, "GR CANARA BANK")] == [69600.0] and [a for a, _ in _credits(admin_client)] == [35400.0]          # the money moved account
+
+    assert correct(admin_client, first, base_percent="75").status_code == 422                      # 75 + 30 is more than the whole bill
+    assert correct(admin_client, first, base_percent="70").status_code == 200                      # exactly the rest: the bill closes
+    assert _bills(admin_client, pid)["bills"][0]["status"] == "paid"
+    assert correct(admin_client, first, paid_date="2999-01-01").status_code == 422
+    assert correct(admin_client, first, mode="Barter").status_code == 422
+    assert correct(accounts_client, first).status_code == 403                                      # only the admin
+    assert correct(admin_client, second + 99).status_code == 404
+    assert correct(admin_client, first, base_percent="40").status_code == 200 and _bills(admin_client, pid)["bills"][0]["status"] == "part"          # and it can reopen
+
+
+def test_a_clients_gst_number_is_kept_on_the_client_shown_on_their_projects_and_offered_on_a_bill(client, admin_client):
+    pid = make_project(client, admin_client)
+    detail = admin_client.get(f"/api/projects/{pid}").get_json()
+    cid = detail["client"]["id"]
+    assert detail["client"]["gst_no"] == "" and _bills(admin_client, pid)["client"]["gst_no"] == ""
+
+    assert admin_client.patch(f"/api/clients/{cid}", json={"name": "Test Client", "gst_no": "27abcde 1234f1z5"}).status_code == 200      # tidied up: capitals, no spaces
+    assert admin_client.get(f"/api/clients/{cid}").get_json()["client"]["gst_no"] == "27ABCDE1234F1Z5"
+    assert admin_client.get(f"/api/projects/{pid}").get_json()["client"]["gst_no"] == "27ABCDE1234F1Z5"         # the project's More details tab
+    assert _bills(admin_client, pid)["client"]["gst_no"] == "27ABCDE1234F1Z5"                                    # offered on the bill form
+
+    bad = admin_client.patch(f"/api/clients/{cid}", json={"name": "Test Client", "gst_no": "123"})
+    assert bad.status_code == 422 and "15 letters and digits" in bad.get_json()["fields"]["gst_no"]
+    assert admin_client.patch(f"/api/clients/{cid}", json={"name": "Test Client", "gst_no": ""}).status_code == 200      # and it can be cleared
+    assert admin_client.get(f"/api/clients/{cid}").get_json()["client"]["gst_no"] == ""
+
+    made = admin_client.post("/api/clients", json={"name": "Brand New Client", "gst_no": "29AAAAA0000A1Z5"})
+    assert made.status_code == 201 and made.get_json()["client"]["gst_no"] == "29AAAAA0000A1Z5"
