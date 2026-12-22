@@ -690,6 +690,10 @@ class ProjectBill(db.Model):
         "ProjectBillPayment", back_populates="bill", cascade="all, delete-orphan",
         order_by="ProjectBillPayment.paid_date, ProjectBillPayment.id",
     )
+    credit_notes = db.relationship(
+        "ProjectBillCreditNote", back_populates="bill", cascade="all, delete-orphan",
+        order_by="ProjectBillCreditNote.credit_note_date, ProjectBillCreditNote.id",
+    )
 
 
 class ProjectBillPayment(db.Model):
@@ -714,6 +718,27 @@ class ProjectBillPayment(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
     bill = db.relationship("ProjectBill", back_populates="payments")
+    created_by = db.relationship("User", foreign_keys=[created_by_code])
+
+
+class ProjectBillCreditNote(db.Model):
+    """What a client paid over the amount billed, kept as a credit note against the bill (kohal, 2026-12-22). Only once the bill is fully received.
+    `amount` is the extra that reached `payment_account`, so it counts as money in on the Accounts page; `filename` is the credit note itself."""
+
+    __tablename__ = "project_bill_credit_notes"
+
+    id = db.Column(db.Integer, primary_key=True)
+    bill_id = db.Column(db.Integer, db.ForeignKey("project_bills.id", ondelete="CASCADE"), nullable=False, index=True)
+    credit_note_no = db.Column(db.String(60), nullable=False)
+    credit_note_date = db.Column(db.Date, nullable=False)
+    amount = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default="0")
+    payment_account = db.Column(db.String(40), nullable=False)
+    mode = db.Column(db.String(40), nullable=False, default="", server_default="")
+    filename = db.Column(db.String(80), nullable=True)
+    created_by_code = db.Column(db.String(4), db.ForeignKey("users.code", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+    bill = db.relationship("ProjectBill", back_populates="credit_notes")
     created_by = db.relationship("User", foreign_keys=[created_by_code])
 
 
